@@ -12,6 +12,35 @@
 
 本文的配图均为当前版本的实际界面，任务名称和数据仅作演示。
 
+## 先看一眼青萍
+
+从今日任务到专注、回顾、计划和设置，向左滑动即可快速浏览。后文仍会逐项说明每个界面的实际功能。
+
+<div style="display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding:8px 2px 18px;-webkit-overflow-scrolling:touch;">
+  <figure style="flex:0 0 82%;scroll-snap-align:center;margin:0;padding:16px;background:linear-gradient(145deg,#f1faf3,#faf8ff);border:1px solid #dceee1;border-radius:16px;box-sizing:border-box;">
+    <img src="assets/today.png" alt="今日任务界面" style="display:block;width:70%;max-width:330px;height:auto;margin:0 auto 14px;border-radius:10px;">
+    <figcaption style="color:#315b3d;text-align:center;"><strong>今日</strong><br><span style="color:#718078;font-size:14px;">任务、专注与完成，只看今天</span></figcaption>
+  </figure>
+  <figure style="flex:0 0 82%;scroll-snap-align:center;margin:0;padding:16px;background:linear-gradient(145deg,#f1faf3,#faf8ff);border:1px solid #dceee1;border-radius:16px;box-sizing:border-box;">
+    <img src="assets/focus.png" alt="专注计时界面" style="display:block;width:70%;max-width:330px;height:auto;margin:0 auto 14px;border-radius:10px;">
+    <figcaption style="color:#315b3d;text-align:center;"><strong>专注</strong><br><span style="color:#718078;font-size:14px;">正计时、倒计时与分段队列</span></figcaption>
+  </figure>
+  <figure style="flex:0 0 82%;scroll-snap-align:center;margin:0;padding:16px;background:linear-gradient(145deg,#f1faf3,#faf8ff);border:1px solid #dceee1;border-radius:16px;box-sizing:border-box;">
+    <img src="assets/review-expanded.png" alt="时间回顾界面" style="display:block;width:70%;max-width:330px;height:auto;margin:0 auto 14px;border-radius:10px;">
+    <figcaption style="color:#315b3d;text-align:center;"><strong>回顾</strong><br><span style="color:#718078;font-size:14px;">青萍环呈现真实时间流向</span></figcaption>
+  </figure>
+  <figure style="flex:0 0 82%;scroll-snap-align:center;margin:0;padding:16px;background:linear-gradient(145deg,#f1faf3,#faf8ff);border:1px solid #dceee1;border-radius:16px;box-sizing:border-box;">
+    <img src="assets/plan-list.png" alt="阶段计划界面" style="display:block;width:70%;max-width:330px;height:auto;margin:0 auto 14px;border-radius:10px;">
+    <figcaption style="color:#315b3d;text-align:center;"><strong>计划</strong><br><span style="color:#718078;font-size:14px;">把一件长事拆成阶段路线</span></figcaption>
+  </figure>
+  <figure style="flex:0 0 82%;scroll-snap-align:center;margin:0;padding:16px;background:linear-gradient(145deg,#f1faf3,#faf8ff);border:1px solid #dceee1;border-radius:16px;box-sizing:border-box;">
+    <img src="assets/settings.png" alt="个性化设置界面" style="display:block;width:70%;max-width:330px;height:auto;margin:0 auto 14px;border-radius:10px;">
+    <figcaption style="color:#315b3d;text-align:center;"><strong>设置</strong><br><span style="color:#718078;font-size:14px;">让面板和气泡适合自己的桌面</span></figcaption>
+  </figure>
+</div>
+
+<p style="margin-top:-8px;color:#819087;font-size:13px;text-align:center;">← 左右滑动查看真实界面 →</p>
+
 ## 今天的事，今天看
 
 青萍的首页刻意做得很短：顶部只保留待办、已专注、完成三项当天统计；下面是任务输入、今天要做和今日完成。
