@@ -12,18 +12,20 @@
 ## 配图顺序
 
 1. 封面：`assets/cover-wechat.png`
-2. 今日任务：`assets/today.png`
-3. 专注计时：`assets/focus.png`
-4. 放大回顾：`assets/review-expanded.png`
-5. 阶段计划：`assets/plan-list.png`
-6. 设置：`assets/settings.png`
+2. 功能动态展示：`assets/feature-showcase.gif`
+3. 今日任务：`assets/today.png`
+4. 专注计时：`assets/focus.png`
+5. 放大回顾：`assets/review-expanded.png`
+6. 阶段计划：`assets/plan-list.png`
+7. 设置：`assets/settings.png`
 
 ## 发布前操作
 
 - 在公众号后台新建图文，填入标题和摘要。
 - 上传 `assets/cover-wechat.png` 作为封面。
-- 打开 `wechat_article.html` 预览排版；复制到微信编辑器后，逐张将本地图片上传到微信素材库并替换。
-- 开场后的“功能界面滑动展示”采用纯 HTML/CSS 横向滚动，不依赖脚本；粘贴进公众号编辑器后应在手机预览中测试左右滑动。若编辑器清理了横向滚动样式，正文后面的单独界面介绍仍可完整阅读。
+- 优先打开 `wechat_article_copy.html` 复制正文；其中图片已经内嵌，适合本地预览和富文本复制。
+- 微信公众号会清理交互式滑动样式，因此开场展示已改为 `feature-showcase.gif`。在微信素材库中上传并替换这张 GIF，滑动动画才能稳定保留。
+- 如果微信仍未接收复制版中的内嵌图片，请将 `assets` 中的 PNG/GIF 逐张上传后替换；本地文件无法被微信服务器直接读取。
 - 保留项目地址和 Releases 下载链接；它们是文章中可核验的功能与安装来源。
 - 正文中的任务名称、时长和评分为演示界面数据，发布时保留“实际界面、数据仅作演示”的说明。
 - 不要删去安装包尚未商业签名的说明，避免读者在 Windows/macOS 首次安装时产生误解。

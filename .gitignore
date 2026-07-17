@@ -12,3 +12,4 @@ release/
 *.bak
 __pycache__/
 *.pyc
+outputs/qingping-wechat-launch/wechat_article_copy.html
