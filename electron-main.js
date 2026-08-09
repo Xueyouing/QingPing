@@ -17,6 +17,8 @@ const BUBBLE_SIZE_RANGE = { min: 68, max: 116 };
 const PANEL_SIZE = { width: 520, height: 720 };
 const PANEL_MIN_SIZE = { width: 500, height: 660 };
 const VISIBLE_MARGIN = 28;
+const MAX_WINDOW_COORDINATE = 2147483647;
+const RESIZE_EDGES = new Set(["n", "s", "e", "w", "ne", "nw", "se", "sw"]);
 
 function getStatePath() {
   return path.join(app.getPath("userData"), "qingping-state.json");
@@ -54,6 +56,20 @@ function writeStateFile(state) {
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
+}
+
+function isUsableWindow() {
+  return Boolean(mainWindow && !mainWindow.isDestroyed());
+}
+
+function readScreenPoint(screenX, screenY) {
+  if (typeof screenX !== "number" || typeof screenY !== "number") return null;
+  if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return null;
+  return { x: screenX, y: screenY };
+}
+
+function isWindowCoordinate(value) {
+  return Number.isInteger(value) && Math.abs(value) <= MAX_WINDOW_COORDINATE;
 }
 
 function keepBoundsVisible(bounds) {
@@ -182,60 +198,88 @@ function setBubbleSize(size) {
 }
 
 function beginWindowDrag(screenX, screenY) {
-  if (!mainWindow) return;
+  const point = readScreenPoint(screenX, screenY);
+  if (!isUsableWindow() || !point) {
+    dragOffset = null;
+    return false;
+  }
   const bounds = mainWindow.getBounds();
   dragOffset = {
-    x: Number(screenX || 0) - bounds.x,
-    y: Number(screenY || 0) - bounds.y
+    x: point.x - bounds.x,
+    y: point.y - bounds.y
   };
+  return true;
 }
 
 function dragWindowTo(screenX, screenY) {
-  if (!mainWindow || !dragOffset) return;
-  mainWindow.setPosition(
-    Math.round(Number(screenX || 0) - dragOffset.x),
-    Math.round(Number(screenY || 0) - dragOffset.y),
-    false
-  );
+  const point = readScreenPoint(screenX, screenY);
+  if (!isUsableWindow() || !dragOffset || !point) return false;
+  const x = Math.round(point.x - dragOffset.x);
+  const y = Math.round(point.y - dragOffset.y);
+  if (!isWindowCoordinate(x) || !isWindowCoordinate(y)) return false;
+  try {
+    mainWindow.setPosition(x, y, false);
+    return true;
+  } catch (error) {
+    dragOffset = null;
+    console.warn("Ignored invalid Qingping window drag position:", error.message);
+    return false;
+  }
 }
 
 function endWindowDrag() {
-  if (!mainWindow) {
-    dragOffset = null;
-    return;
-  }
-  mainWindow.setBounds(keepBoundsVisible(mainWindow.getBounds()), false);
-  if (windowMode === "panel") panelBounds = mainWindow.getBounds();
   dragOffset = null;
+  if (!isUsableWindow()) return;
+  try {
+    mainWindow.setBounds(keepBoundsVisible(mainWindow.getBounds()), false);
+    if (windowMode === "panel") panelBounds = mainWindow.getBounds();
+  } catch (error) {
+    console.warn("Failed to finish Qingping window drag:", error.message);
+  }
 }
 
 function moveWindowBy(deltaX, deltaY) {
-  if (!mainWindow) return null;
+  const delta = readScreenPoint(deltaX, deltaY);
+  if (!isUsableWindow() || !delta) return null;
   const bounds = mainWindow.getBounds();
+  const x = bounds.x + Math.round(delta.x);
+  const y = bounds.y + Math.round(delta.y);
+  if (!isWindowCoordinate(x) || !isWindowCoordinate(y)) return null;
   const next = keepBoundsVisible({
     ...bounds,
-    x: bounds.x + Math.round(Number(deltaX || 0)),
-    y: bounds.y + Math.round(Number(deltaY || 0))
+    x,
+    y
   });
-  mainWindow.setBounds(next, false);
-  if (windowMode === "panel") panelBounds = mainWindow.getBounds();
-  return mainWindow.getBounds();
+  try {
+    mainWindow.setBounds(next, false);
+    if (windowMode === "panel") panelBounds = mainWindow.getBounds();
+    return mainWindow.getBounds();
+  } catch (error) {
+    console.warn("Ignored invalid Qingping window movement:", error.message);
+    return null;
+  }
 }
 
 function beginWindowResize(edge, screenX, screenY) {
-  if (!mainWindow || windowMode !== "panel") return;
+  const point = readScreenPoint(screenX, screenY);
+  if (!isUsableWindow() || windowMode !== "panel" || !RESIZE_EDGES.has(edge) || !point) {
+    resizeState = null;
+    return false;
+  }
   resizeState = {
     edge,
-    startX: Number(screenX || 0),
-    startY: Number(screenY || 0),
+    startX: point.x,
+    startY: point.y,
     bounds: mainWindow.getBounds()
   };
+  return true;
 }
 
 function resizeWindowTo(screenX, screenY) {
-  if (!mainWindow || !resizeState) return;
-  const dx = Number(screenX || 0) - resizeState.startX;
-  const dy = Number(screenY || 0) - resizeState.startY;
+  const point = readScreenPoint(screenX, screenY);
+  if (!isUsableWindow() || !resizeState || !point) return false;
+  const dx = Math.round(point.x - resizeState.startX);
+  const dy = Math.round(point.y - resizeState.startY);
   const next = { ...resizeState.bounds };
   const edge = resizeState.edge || "";
 
@@ -252,16 +296,25 @@ function resizeWindowTo(screenX, screenY) {
     next.height = height;
   }
 
-  mainWindow.setBounds(keepBoundsVisible(next), false);
+  if (![next.x, next.y, next.width, next.height].every(isWindowCoordinate)) return false;
+  try {
+    mainWindow.setBounds(keepBoundsVisible(next), false);
+    return true;
+  } catch (error) {
+    resizeState = null;
+    console.warn("Ignored invalid Qingping window resize bounds:", error.message);
+    return false;
+  }
 }
 
 function endWindowResize() {
-  if (!mainWindow) {
-    resizeState = null;
-    return;
-  }
-  panelBounds = mainWindow.getBounds();
   resizeState = null;
+  if (!isUsableWindow()) return;
+  try {
+    panelBounds = mainWindow.getBounds();
+  } catch (error) {
+    console.warn("Failed to finish Qingping window resize:", error.message);
+  }
 }
 
 async function chooseImage(title) {

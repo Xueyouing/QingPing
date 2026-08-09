@@ -1876,7 +1876,8 @@ function startBubbleDrag(event, surface) {
   surface.setPointerCapture(event.pointerId);
   els.bubble.classList.add("is-dragging");
   if (surface === els.restToast) els.restToast.classList.add("is-dragging");
-  desktopBridge?.beginWindowDrag?.(event.screenX, event.screenY);
+  const point = readPointerScreenPoint(event);
+  if (point) desktopBridge?.beginWindowDrag?.(point.x, point.y);
 }
 
 function onBubblePointerMove(event) {
@@ -1885,11 +1886,15 @@ function onBubblePointerMove(event) {
   const dy = event.clientY - bubblePointer.startY;
   if (Math.abs(dx) + Math.abs(dy) > 4) bubbleMoved = true;
   if (!desktopBridge?.dragWindowTo) return;
-  pendingDragPoint = { x: event.screenX, y: event.screenY };
+  const point = readPointerScreenPoint(event);
+  if (!point) return;
+  pendingDragPoint = point;
   if (!dragFrame) {
     dragFrame = window.requestAnimationFrame(() => {
       dragFrame = 0;
-      if (pendingDragPoint) desktopBridge.dragWindowTo(pendingDragPoint.x, pendingDragPoint.y);
+      const nextPoint = pendingDragPoint;
+      pendingDragPoint = null;
+      if (nextPoint) desktopBridge.dragWindowTo(nextPoint.x, nextPoint.y);
     });
   }
 }
@@ -2025,18 +2030,28 @@ function finishBubbleDrag() {
   desktopBridge?.endWindowDrag?.();
 }
 
+function readPointerScreenPoint(event) {
+  if (!Number.isFinite(event?.screenX) || !Number.isFinite(event?.screenY)) return null;
+  return { x: event.screenX, y: event.screenY };
+}
+
 function onResizePointerDown(event) {
   event.currentTarget.setPointerCapture(event.pointerId);
-  desktopBridge?.beginWindowResize?.(event.currentTarget.dataset.edge, event.screenX, event.screenY);
+  const point = readPointerScreenPoint(event);
+  if (point) desktopBridge?.beginWindowResize?.(event.currentTarget.dataset.edge, point.x, point.y);
 }
 
 function onResizePointerMove(event) {
   if (!event.currentTarget.hasPointerCapture(event.pointerId) || !desktopBridge?.resizeWindowTo) return;
-  pendingResizePoint = { x: event.screenX, y: event.screenY };
+  const point = readPointerScreenPoint(event);
+  if (!point) return;
+  pendingResizePoint = point;
   if (!resizeFrame) {
     resizeFrame = window.requestAnimationFrame(() => {
       resizeFrame = 0;
-      if (pendingResizePoint) desktopBridge.resizeWindowTo(pendingResizePoint.x, pendingResizePoint.y);
+      const nextPoint = pendingResizePoint;
+      pendingResizePoint = null;
+      if (nextPoint) desktopBridge.resizeWindowTo(nextPoint.x, nextPoint.y);
     });
   }
 }
