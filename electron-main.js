@@ -8,6 +8,7 @@ let mainWindow;
 let tray;
 let windowMode = "bubble";
 let panelBounds = null;
+let panelPinned = true;
 let dragOffset = null;
 let resizeState = null;
 let modeSwitchToken = 0;
@@ -99,7 +100,7 @@ async function setWindowMode(mode) {
   if (mode === windowMode && mainWindow.isVisible()) {
     if (mode === "bubble") {
       const current = mainWindow.getBounds();
-      if (current.width !== bubbleSize || current.height !== bubbleSize) {
+      if (Math.abs(current.width - bubbleSize) > 1 || Math.abs(current.height - bubbleSize) > 1) {
         mainWindow.setBounds(keepBoundsVisible({
           x: current.x + current.width - bubbleSize,
           y: current.y,
@@ -115,16 +116,19 @@ async function setWindowMode(mode) {
   const current = mainWindow.getBounds();
   const token = ++modeSwitchToken;
   windowMode = mode;
+  mainWindow.setAlwaysOnTop(mode === "bubble" || panelPinned);
   mainWindow.webContents.send("qingping:window:mode:prepare", mode);
   await delay(16);
   if (!mainWindow || token !== modeSwitchToken) return windowMode;
 
   if (mode === "panel") {
-    const next = fitBoundsToDisplay(panelBounds || {
-      x: current.x + current.width - PANEL_SIZE.width,
+    const size = panelBounds || PANEL_SIZE;
+    const sameDisplay = panelBounds && screen.getDisplayMatching(current).id === screen.getDisplayMatching(panelBounds).id;
+    const next = fitBoundsToDisplay(sameDisplay ? panelBounds : {
+      x: current.x + current.width - size.width,
       y: current.y,
-      width: PANEL_SIZE.width,
-      height: PANEL_SIZE.height
+      width: size.width,
+      height: size.height
     });
     mainWindow.setResizable(false);
     mainWindow.setMinimumSize(PANEL_MIN_SIZE.width, PANEL_MIN_SIZE.height);
@@ -218,7 +222,12 @@ function dragWindowTo(screenX, screenY) {
   const y = Math.round(point.y - dragOffset.y);
   if (!isWindowCoordinate(x) || !isWindowCoordinate(y)) return false;
   try {
-    mainWindow.setPosition(x, y, false);
+    if (windowMode === "bubble") {
+      // Moving a rounded DIP rectangle can grow it at fractional display scales.
+      mainWindow.setBounds({ x, y, width: bubbleSize, height: bubbleSize }, false);
+    } else {
+      mainWindow.setPosition(x, y, false);
+    }
     return true;
   } catch (error) {
     dragOffset = null;
@@ -231,7 +240,11 @@ function endWindowDrag() {
   dragOffset = null;
   if (!isUsableWindow()) return;
   try {
-    mainWindow.setBounds(keepBoundsVisible(mainWindow.getBounds()), false);
+    const current = mainWindow.getBounds();
+    const visible = keepBoundsVisible(current);
+    if (visible.x !== current.x || visible.y !== current.y) {
+      mainWindow.setBounds(windowMode === "bubble" ? { ...visible, width: bubbleSize, height: bubbleSize } : visible, false);
+    }
     if (windowMode === "panel") panelBounds = mainWindow.getBounds();
   } catch (error) {
     console.warn("Failed to finish Qingping window drag:", error.message);
@@ -334,7 +347,8 @@ async function chooseBackgroundImage() {
 async function chooseBubbleImage() {
   return chooseImage("选择青萍气泡图片");
 }
-function createWindow() {
+function createWindow(initialMode = "panel", trayBounds) {
+  panelPinned = readStateFile()?.settings?.panelPinned !== false;
   mainWindow = new BrowserWindow({
     width: PANEL_SIZE.width,
     height: PANEL_SIZE.height,
@@ -342,7 +356,7 @@ function createWindow() {
     minHeight: PANEL_MIN_SIZE.height,
     frame: false,
     transparent: true,
-    alwaysOnTop: true,
+    alwaysOnTop: initialMode === "bubble" || panelPinned,
     skipTaskbar: true,
     resizable: true,
     show: false,
@@ -357,8 +371,12 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, "index.html"));
   mainWindow.once("ready-to-show", async () => {
-    await setWindowMode("panel");
-    mainWindow.show();
+    if (initialMode === "bubble") {
+      await showTrayBubble(trayBounds);
+    } else {
+      await setWindowMode("panel");
+      if (isUsableWindow()) mainWindow.show();
+    }
   });
   mainWindow.on("resize", () => {
     if (windowMode === "panel" && !resizeState) panelBounds = mainWindow.getBounds();
@@ -371,20 +389,32 @@ function createWindow() {
   });
 }
 
-function createTrayIcon() {
-  const candidates = ["qingping-tray.ico", "qingping-tray.png", "qingping-lily-clock.png", "qingping-tray.svg"];
-  for (const fileName of candidates) {
-    const icon = nativeImage.createFromPath(path.join(__dirname, "assets", fileName));
-    if (!icon.isEmpty()) return icon;
+async function showTrayBubble(bounds) {
+  if (!isUsableWindow()) {
+    createWindow("bubble", bounds);
+    return;
   }
-  return nativeImage.createFromDataURL([
-    "data:image/svg+xml;utf8,",
-    encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><rect width='32' height='32' rx='8' fill='#4caf50'/><path d='M8 17c8-11 16-7 13 5-7 1-12 0-13-5Z' fill='#fff'/></svg>")
-  ].join(""));
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  await setWindowMode("bubble");
+  if (!isUsableWindow() || windowMode !== "bubble") return;
+  const point = bounds?.width > 0 && bounds?.height > 0
+    ? { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) }
+    : screen.getCursorScreenPoint();
+  const area = screen.getDisplayNearestPoint(point).workArea;
+  mainWindow.setBounds({
+    x: clamp(point.x - Math.round(bubbleSize / 2), area.x + 8, area.x + area.width - bubbleSize - 8),
+    y: clamp(point.y - bubbleSize - 10, area.y + 8, area.y + area.height - bubbleSize - 8),
+    width: bubbleSize, height: bubbleSize
+  }, false);
+  mainWindow.showInactive();
+  mainWindow.moveTop();
 }
 
 function createTray() {
-  tray = new Tray(createTrayIcon());
+  const trayFile = process.platform === "win32" ? "qingping-tray.ico" : "qingping-tray.png";
+  const icon = nativeImage.createFromPath(path.join(__dirname, "assets", trayFile));
+  tray = new Tray(icon);
+  tray.on("click", (_event, bounds) => { void showTrayBubble(bounds); });
   tray.setToolTip("青萍桌面助手");
   tray.setContextMenu(Menu.buildFromTemplate([
     {
@@ -427,6 +457,11 @@ ipcMain.handle("qingping:auto-start:set", (_event, enabled) => {
 ipcMain.handle("qingping:auto-start:get", () => app.getLoginItemSettings().openAtLogin);
 ipcMain.handle("qingping:window:mode:set", (_event, mode) => setWindowMode(mode));
 ipcMain.handle("qingping:window:mode:get", () => windowMode);
+ipcMain.handle("qingping:window:pin:set", (_event, enabled) => {
+  panelPinned = enabled === true;
+  if (isUsableWindow()) mainWindow.setAlwaysOnTop(windowMode === "bubble" || panelPinned);
+  return panelPinned;
+});
 ipcMain.handle("qingping:window:move-by", (_event, deltaX, deltaY) => moveWindowBy(deltaX, deltaY));
 ipcMain.handle("qingping:window:bubble-size:set", (_event, size) => setBubbleSize(size));
 ipcMain.handle("qingping:background:choose", () => chooseBackgroundImage());

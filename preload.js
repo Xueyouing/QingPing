@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("qingpingDesktop", {
   notify: (payload) => ipcRenderer.invoke("qingping:notify", payload),
   setAutoStart: (enabled) => ipcRenderer.invoke("qingping:auto-start:set", enabled),
   getAutoStart: () => ipcRenderer.invoke("qingping:auto-start:get"),
+  setPanelPinned: (enabled) => ipcRenderer.invoke("qingping:window:pin:set", enabled),
   setWindowMode: (mode) => ipcRenderer.invoke("qingping:window:mode:set", mode),
   getWindowMode: () => ipcRenderer.invoke("qingping:window:mode:get"),
   moveWindowBy: (deltaX, deltaY) => ipcRenderer.invoke("qingping:window:move-by", deltaX, deltaY),

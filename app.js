@@ -93,6 +93,9 @@ const els = {
   deletePlan: $("#deletePlan"),
   planTitle: $("#planTitle"),
   planDetail: $("#planDetail"),
+  planFields: $("#planFields"),
+  editPlan: $("#editPlan"),
+  planDetailGoal: $("#planDetailGoal"),
   planDetailTitle: $("#planDetailTitle"),
   planDetailStatus: $("#planDetailStatus"),
   planProgressText: $("#planProgressText"),
@@ -247,14 +250,34 @@ function bindEvents() {
   els.deletePlan.addEventListener("click", deleteActivePlan);
   els.planCreateForm.addEventListener("submit", addStagePlan);
   els.milestoneForm.addEventListener("submit", addMilestone);
-  [els.planDetailTitle, els.planDetailStatus, els.planStartDate, els.planDueDate].forEach((input) => {
+  $("#showStageForm").addEventListener("click", () => {
+    setStageFormOpen(els.milestoneForm.hidden);
+    if (!els.milestoneForm.hidden) els.milestoneInput.focus();
+  });
+  els.editPlan.addEventListener("click", () => {
+    setPlanEditing(els.planFields.hidden);
+    if (!els.planFields.hidden) els.planDetailTitle.focus();
+  });
+  [els.planDetailTitle, els.planDetailGoal, els.planDetailStatus, els.planStartDate, els.planDueDate].forEach((input) => {
     input.addEventListener("input", saveActivePlanDetails);
     input.addEventListener("change", saveActivePlanDetails);
   });
   els.planDetailTitle.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
       els.planDetailTitle.blur();
+    }
+  });
+  $("#pinButton").addEventListener("click", async () => {
+    const button = $("#pinButton");
+    button.disabled = true;
+    try {
+      const pinned = !state.settings.panelPinned;
+      state.settings.panelPinned = desktopBridge ? await desktopBridge.setPanelPinned(pinned) : pinned;
+      renderSettings();
+      saveState();
+    } finally {
+      button.disabled = false;
     }
   });
   els.collapseButton.addEventListener("click", () => setAppWindowMode("bubble"));
@@ -264,9 +287,11 @@ function bindEvents() {
   els.closeSettings.addEventListener("click", () => {
     els.settingsPanel.hidden = true;
   });
-  els.restContinue.addEventListener("click", () => {
+  els.restContinue.addEventListener("click", async () => {
     hideRestToast();
-    setAppWindowMode("panel");
+    switchView("focus");
+    await setAppWindowMode("panel");
+    startTimer();
   });
   els.restLater.addEventListener("click", hideRestToast);
   els.restToast.addEventListener("pointerdown", onRestToastPointerDown);
@@ -283,6 +308,9 @@ function bindEvents() {
   els.bubbleImageMode.addEventListener("change", updateSettings);
   els.chooseBackground.addEventListener("click", chooseBackgroundImage);
   els.chooseBubbleImage.addEventListener("click", chooseBubbleImage);
+  els.bubble.addEventListener("click", (event) => {
+    if (event.detail === 0) setAppWindowMode("panel");
+  });
   els.bubble.addEventListener("pointerdown", onBubblePointerDown);
   els.bubble.addEventListener("pointermove", onBubblePointerMove);
   els.bubble.addEventListener("pointerup", onBubblePointerUp);
@@ -314,6 +342,7 @@ function loadState() {
       theme: "green",
       tags: DEFAULT_TAGS,
       autoStart: false,
+      panelPinned: true,
       systemNotify: true,
       bubbleOpacity: 70,
       bubbleSize: 84,
@@ -378,6 +407,8 @@ async function hydrateDesktop() {
       render();
       openPanelFromHash();
     }
+    applySettings();
+    await desktopBridge?.setPanelPinned?.(state.settings.panelPinned);
     if (desktopBridge?.getAutoStart) {
       state.settings.autoStart = Boolean(await desktopBridge.getAutoStart());
       renderSettings();
@@ -768,117 +799,123 @@ function renderPlans() {
   els.planListScreen.hidden = planScreen !== "list";
   els.planCreateForm.hidden = planScreen !== "create";
   els.planDetail.hidden = planScreen !== "detail";
-  renderPlanList();
+  if (planScreen === "list") renderPlanList();
   if (planScreen === "detail") renderPlanDetail(activePlan);
 }
 
 function renderPlanList() {
-  els.planList.innerHTML = "";
+  els.planList.replaceChildren();
   if (!state.stagePlans.length) {
-    els.planList.innerHTML = `<li class="empty-state compact"><strong>点开一圈计划涟漪</strong><span>先写主要任务，再把阶段目标一层层放进水纹里。</span></li>`;
+    els.planList.innerHTML = `<li class="empty-state plan-empty"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="#qp-bubble-mark"></use></svg><strong>还没有计划</strong><span>新建计划后，可以添加阶段目标、日期和笔记。</span></li>`;
     return;
   }
   state.stagePlans.forEach((plan) => {
-    const doneCount = plan.milestones.filter((item) => item.done).length;
-    const item = document.createElement("li");
-    item.className = `plan-item is-${plan.status}`;
-    item.innerHTML = `<button class="plan-card-button" type="button"><div class="plan-card-ripple" aria-hidden="true"><i></i><i></i><i></i><b></b></div><div class="plan-item-copy"><div class="plan-item-head"><strong></strong><span></span></div><p class="plan-goal"></p><div class="plan-progress-mini"><i></i></div><small></small></div></button>`;
-    item.style.setProperty("--plan-progress", `${clamp(plan.progress, 0, 100)}%`);
+    const item = $("#planCardTemplate").content.firstElementChild.cloneNode(true);
+    const done = plan.milestones.filter((stage) => stage.done).length;
+    const current = plan.milestones.find((stage) => !stage.done);
+    item.dataset.status = plan.status;
     item.querySelector("strong").textContent = plan.title;
-    item.querySelector(".plan-item-head span").textContent = PLAN_STATUS[plan.status] || "推进中";
-    item.querySelector(".plan-goal").textContent = plan.overallGoal || plan.route || "进入详情设置阶段目标、进度和时间。";
-    item.querySelector(".plan-progress-mini i").style.width = `${clamp(plan.progress, 0, 100)}%`;
-    item.querySelector("small").textContent = `${plan.progress}% · ${doneCount}/${plan.milestones.length} 阶段 · ${plan.dueDate || "未设截止"}`;
+    item.querySelector(".status-chip").textContent = PLAN_STATUS[plan.status];
+    item.querySelector(".plan-card-description").textContent = plan.overallGoal || plan.route;
+    item.querySelector(".plan-goal").textContent = current ? `当前阶段 · ${current.title}` : (done ? "阶段已全部完成" : "尚未添加阶段");
+    item.querySelector("progress").value = plan.progress;
+    item.querySelector(".plan-card-meta span").textContent = `${done}/${plan.milestones.length} 阶段完成 · ${plan.progress}%`;
+    item.querySelector("time").textContent = plan.dueDate ? `${plan.dueDate} 截止` : "";
     item.querySelector("button").addEventListener("click", () => showPlanDetail(plan.id));
     els.planList.appendChild(item);
   });
 }
 
-function renderPlanDetail(plan) {
-  if (!plan) return;
-  const doneCount = plan.milestones.filter((item) => item.done).length;
-  if (document.activeElement !== els.planDetailTitle) els.planDetailTitle.value = plan.title;
-  if (document.activeElement !== els.planDetailStatus) els.planDetailStatus.value = plan.status;
-  if (document.activeElement !== els.planStartDate) els.planStartDate.value = plan.startDate;
-  if (document.activeElement !== els.planDueDate) els.planDueDate.value = plan.dueDate;
+function renderPlanOverview(plan) {
+  els.planDetail.dataset.status = plan.status;
+  $("#planStatusLabel").textContent = PLAN_STATUS[plan.status];
+  $("#planHeading").textContent = plan.title;
+  $("#planDescription").textContent = [plan.overallGoal, plan.route, plan.notes].filter(Boolean).join("\n");
+  $("#planSchedule").textContent = formatPlanDates(plan);
+  const done = plan.milestones.filter((item) => item.done).length;
+  els.planCoreMeta.textContent = `已完成 ${done} / ${plan.milestones.length} 个阶段`;
   els.planProgressText.textContent = `${plan.progress}%`;
-  els.planProgressText.nextElementSibling.style.width = `${clamp(plan.progress, 0, 100)}%`;
-  els.planCoreMeta.textContent = `${plan.progress}% · ${doneCount}/${plan.milestones.length} 阶段`;
-  els.planUpdatedAt.textContent = plan.updatedAt ? `更新于 ${formatDateTime(plan.updatedAt)}` : "尚未更新";
-  if (!isMilestoneFieldActive()) renderMilestones(plan);
+  $("#planProgress").value = plan.progress;
+  els.planUpdatedAt.textContent = `更新于 ${formatDateTime(plan.updatedAt)}`;
+}
+
+function renderPlanDetail(plan) {
+  renderPlanOverview(plan);
+  els.planDetailTitle.value = plan.title;
+  els.planDetailGoal.value = plan.overallGoal;
+  els.planDetailStatus.value = plan.status;
+  els.planStartDate.value = plan.startDate;
+  els.planDueDate.value = plan.dueDate;
+  renderMilestones(plan);
 }
 
 function renderMilestones(plan) {
-  els.milestoneList.innerHTML = "";
+  const openIds = new Set([...els.milestoneList.querySelectorAll("details[open]")].map((details) => details.parentElement.dataset.milestoneId));
+  els.milestoneList.replaceChildren();
   if (!plan.milestones.length) {
-    els.milestoneList.innerHTML = `<li class="milestone-empty"><strong>还没有阶段目标</strong><span>第一滴水落下时，路线才开始有形。</span></li>`;
+    els.milestoneList.innerHTML = '<li class="milestone-empty">添加第一个阶段，开始记录进度。</li>';
     return;
   }
-  const count = plan.milestones.length;
-  const firstPending = plan.milestones.findIndex((item) => !item.done);
-  plan.milestones.forEach((milestone, index) => {
-    const item = document.createElement("li");
-    item.className = "milestone-item";
-    item.dataset.milestoneId = milestone.id;
-    item.classList.toggle("is-done", milestone.done);
-    item.classList.toggle("is-current", index === firstPending);
-    item.classList.toggle("is-pending", !milestone.done && index !== firstPending);
-    item.style.setProperty("--node-delay", `${index * 120}ms`);
-    item.innerHTML = `<button class="milestone-toggle" type="button" title="完成/取消阶段目标"><span></span></button><div class="milestone-node"><input class="milestone-title-input" type="text" autocomplete="off" aria-label="阶段目标名称"><div class="milestone-fields"><label><span>始</span><input class="milestone-date-input" data-field="startDate" type="date" aria-label="阶段开始时间"></label><label><span>止</span><input class="milestone-date-input" data-field="dueDate" type="date" aria-label="阶段结束时间"></label></div><textarea class="milestone-note-input" rows="2" placeholder="阶段笔记：阻力、产出或下一步" aria-label="阶段笔记"></textarea><small></small></div><button class="milestone-delete" type="button" title="删除阶段目标">×</button>`;
-    item.querySelector(".milestone-toggle span").textContent = milestone.done ? "✓" : String(index + 1).padStart(2, "0");
-    const titleInput = item.querySelector(".milestone-title-input");
-    const noteInput = item.querySelector(".milestone-note-input");
-    const startInput = item.querySelector('[data-field="startDate"]');
-    const dueInput = item.querySelector('[data-field="dueDate"]');
-    titleInput.value = milestone.title;
-    noteInput.value = milestone.notes || "";
-    startInput.value = milestone.startDate || "";
-    dueInput.value = milestone.dueDate || "";
-    item.querySelector("small").textContent = formatMilestoneMeta(milestone, index, count, index === firstPending);
-    item.querySelector(".milestone-toggle").addEventListener("click", () => toggleMilestone(plan.id, milestone.id));
-    titleInput.addEventListener("focus", () => titleInput.dataset.original = milestone.title);
-    titleInput.addEventListener("input", () => saveMilestoneTitle(plan.id, milestone.id, titleInput.value));
-    titleInput.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") titleInput.blur();
-      if (event.key === "Escape") {
-        titleInput.value = titleInput.dataset.original || milestone.title;
-        saveMilestoneTitle(plan.id, milestone.id, titleInput.value);
-        titleInput.blur();
-      }
+  const current = plan.milestones.find((stage) => !stage.done);
+  plan.milestones.forEach((stage, index) => {
+    const item = $("#stageTemplate").content.firstElementChild.cloneNode(true);
+    item.dataset.milestoneId = stage.id;
+    item.classList.toggle("is-done", stage.done);
+    item.classList.toggle("is-current", stage === current);
+    const toggle = item.querySelector(".milestone-toggle");
+    toggle.textContent = stage.done ? "✓" : String(index + 1).padStart(2, "0");
+    toggle.setAttribute("aria-pressed", String(stage.done));
+    const details = item.querySelector("details");
+    details.open = openIds.has(stage.id);
+    const summary = item.querySelector("summary");
+    item.querySelector(".stage-kicker").textContent = `阶段 ${String(index + 1).padStart(2, "0")} · ${stage.done ? "已完成" : stage === current ? "当前阶段" : "待开始"}`;
+    function updateSummary() {
+      item.querySelector(".stage-name").textContent = stage.title;
+      item.querySelector(".stage-dates").textContent = formatPlanDates(stage);
+      item.querySelector(".stage-note").textContent = stage.notes;
+      toggle.title = (stage.done ? "标为未完成 · " : "标为完成 · ") + stage.title;
+      toggle.setAttribute("aria-label", toggle.title);
+      summary.title = `编辑阶段 ${index + 1} · ${stage.title}`;
+    }
+    updateSummary();
+    item.querySelectorAll("[data-field]").forEach((input) => {
+      const field = input.dataset.field;
+      input.value = stage[field];
+      input.addEventListener("input", () => {
+        stage[field] = field === "title" ? input.value.trim() || "未命名阶段" : input.value;
+        plan.updatedAt = new Date().toISOString();
+        updateSummary();
+        els.planUpdatedAt.textContent = `更新于 ${formatDateTime(plan.updatedAt)}`;
+        saveState();
+      });
+      if (field === "title") input.addEventListener("blur", () => { input.value = stage.title; });
     });
-    titleInput.addEventListener("blur", () => commitMilestoneTitle(plan.id, milestone.id, titleInput.value));
-    [startInput, dueInput].forEach((input) => {
-      input.addEventListener("change", () => saveMilestoneDetails(plan.id, milestone.id, {
-        startDate: startInput.value,
-        dueDate: dueInput.value
-      }));
-      input.addEventListener("blur", () => commitMilestoneDetails(plan.id, milestone.id, {
-        startDate: startInput.value,
-        dueDate: dueInput.value,
-        notes: noteInput.value
-      }));
+    toggle.addEventListener("click", () => {
+      toggleMilestone(plan.id, stage.id);
+      els.milestoneList.children[index]?.querySelector(".milestone-toggle").focus({ preventScroll: true });
     });
-    noteInput.addEventListener("input", () => saveMilestoneDetails(plan.id, milestone.id, { notes: noteInput.value }));
-    noteInput.addEventListener("blur", () => commitMilestoneDetails(plan.id, milestone.id, {
-      startDate: startInput.value,
-      dueDate: dueInput.value,
-      notes: noteInput.value
-    }));
-    item.querySelector(".milestone-delete").addEventListener("click", () => deleteMilestone(plan.id, milestone.id));
+    item.querySelector(".stage-close").addEventListener("click", () => {
+      details.open = false;
+      summary.focus();
+    });
+    item.querySelector(".milestone-delete").addEventListener("click", () => deleteMilestone(plan.id, stage.id));
     els.milestoneList.appendChild(item);
   });
 }
 
-function isMilestoneFieldActive() {
-  return Boolean(document.activeElement?.closest?.(".milestone-title-input, .milestone-note-input, .milestone-date-input"));
-}
-
 function renderView() {
-  els.viewTabs.forEach((button) => button.classList.toggle("is-active", button.dataset.view === state.settings.activeView));
+  els.viewTabs.forEach((button) => {
+    const selected = button.dataset.view === state.settings.activeView;
+    button.classList.toggle("is-active", selected);
+    button.setAttribute("aria-current", selected ? "page" : "false");
+  });
   els.views.forEach((view) => view.classList.toggle("is-active", view.id === `${state.settings.activeView}View`));
 }
 
 function renderSettings() {
+  const pin = $("#pinButton");
+  pin.setAttribute("aria-pressed", String(state.settings.panelPinned));
+  pin.title = state.settings.panelPinned ? "取消面板置顶" : "将面板置顶";
   els.themeSelect.value = state.settings.theme;
   els.backgroundPreset.value = state.settings.backgroundMode === "image" ? "image" : state.settings.backgroundPreset;
   els.panelOpacity.value = opacityToTransparency(state.settings.panelOpacity, PANEL_OPACITY_RANGE);
@@ -942,6 +979,7 @@ function applyWindowMode(mode, switching = false) {
     document.body.classList.remove("is-focus-guard");
   }
   renderBubble();
+  if (!els.restToast.hidden) renderRestCountdown();
 }
 
 function prepareWindowMode(mode) {
@@ -984,6 +1022,7 @@ function releaseFocusGuard() {
 }
 
 function switchView(view) {
+  if (view === "knowledge") renderReflection();
   state.settings.activeView = view;
   saveState();
   renderView();
@@ -1148,7 +1187,10 @@ function tickTimer() {
     }
   }
   saveState();
-  render();
+  renderFocus();
+  renderTasks();
+  renderBubble();
+  if (state.settings.activeView === "knowledge") renderReflection();
 }
 
 function resetTimer() {
@@ -1320,7 +1362,7 @@ function addStagePlan(event) {
   const plan = {
     id: makeId(),
     title,
-    overallGoal: "",
+    overallGoal: $("#planCreateGoal").value.trim(),
     route: "",
     notes: "",
     status: "active",
@@ -1332,10 +1374,8 @@ function addStagePlan(event) {
   };
   state.stagePlans.unshift(plan);
   els.planTitle.value = "";
-  activePlanId = plan.id;
-  planScreen = "detail";
   saveState();
-  renderPlans();
+  showPlanDetail(plan.id);
 }
 
 function showPlanList() {
@@ -1347,15 +1387,32 @@ function showPlanList() {
 function showPlanCreate() {
   planScreen = "create";
   activePlanId = "";
-  els.planTitle.value = "";
+  els.planCreateForm.reset();
   renderPlans();
   window.setTimeout(() => els.planTitle.focus(), 0);
 }
 
+function setPlanEditing(editing) {
+  els.planFields.hidden = !editing;
+  els.editPlan.setAttribute("aria-expanded", String(editing));
+  els.editPlan.textContent = editing ? "完成编辑" : "编辑计划";
+}
+
 function showPlanDetail(planId) {
+  setPlanEditing(false);
+  els.milestoneForm.reset();
+  setStageFormOpen(false);
   activePlanId = planId;
   planScreen = "detail";
   renderPlans();
+  els.planDetail.querySelector(".plan-scroll").scrollTop = 0;
+}
+
+function setStageFormOpen(open) {
+  els.milestoneForm.hidden = !open;
+  const button = $("#showStageForm");
+  button.setAttribute("aria-expanded", String(open));
+  button.textContent = open ? "收起输入框" : "＋ 添加阶段";
 }
 
 function getActivePlan() {
@@ -1366,12 +1423,13 @@ function saveActivePlanDetails() {
   const plan = getActivePlan();
   if (!plan) return;
   plan.title = els.planDetailTitle.value.trim() || "未命名主要任务";
+  plan.overallGoal = els.planDetailGoal.value.trim();
   plan.status = els.planDetailStatus.value;
   plan.startDate = els.planStartDate.value;
   plan.dueDate = els.planDueDate.value;
   plan.updatedAt = new Date().toISOString();
   saveState();
-  renderPlans();
+  renderPlanOverview(plan);
 }
 
 function addMilestone(event) {
@@ -1382,14 +1440,16 @@ function addMilestone(event) {
   const milestone = { id: makeId(), title, done: false, startDate: "", dueDate: "", notes: "", createdAt: new Date().toISOString() };
   plan.milestones.push(milestone);
   els.milestoneInput.value = "";
+  setStageFormOpen(false);
   if (plan.status === "done") plan.status = "active";
   syncPlanProgressFromMilestones(plan);
   plan.updatedAt = new Date().toISOString();
   saveState();
   renderPlans();
   window.requestAnimationFrame(() => {
-    const node = els.milestoneList.querySelector(`[data-milestone-id="${milestone.id}"]`);
-    node?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const summary = els.milestoneList.lastElementChild?.querySelector("summary");
+    summary?.focus({ preventScroll: true });
+    summary?.scrollIntoView({ block: "nearest" });
   });
 }
 
@@ -1415,56 +1475,10 @@ function deleteMilestone(planId, milestoneId) {
   renderPlans();
 }
 
-function saveMilestoneTitle(planId, milestoneId, title) {
-  const milestone = findMilestone(planId, milestoneId);
-  if (!milestone) return;
-  milestone.title = title;
-  const plan = state.stagePlans.find((item) => item.id === planId);
-  if (plan) plan.updatedAt = new Date().toISOString();
-  saveState();
-}
-
-function commitMilestoneTitle(planId, milestoneId, title) {
-  const milestone = findMilestone(planId, milestoneId);
-  if (!milestone) return;
-  milestone.title = title.trim() || "未命名阶段";
-  const plan = state.stagePlans.find((item) => item.id === planId);
-  if (plan) plan.updatedAt = new Date().toISOString();
-  saveState();
-  renderPlans();
-}
-
-function saveMilestoneDetails(planId, milestoneId, updates = {}) {
-  const milestone = findMilestone(planId, milestoneId);
-  if (!milestone) return;
-  if (Object.prototype.hasOwnProperty.call(updates, "startDate")) milestone.startDate = normalizeDateInput(updates.startDate);
-  if (Object.prototype.hasOwnProperty.call(updates, "dueDate")) milestone.dueDate = normalizeDateInput(updates.dueDate);
-  if (Object.prototype.hasOwnProperty.call(updates, "notes")) milestone.notes = String(updates.notes || "");
-  const plan = state.stagePlans.find((item) => item.id === planId);
-  if (plan) plan.updatedAt = new Date().toISOString();
-  saveState();
-}
-
-function commitMilestoneDetails(planId, milestoneId, updates = {}) {
-  saveMilestoneDetails(planId, milestoneId, updates);
-  renderPlans();
-}
-
-function findMilestone(planId, milestoneId) {
-  const plan = state.stagePlans.find((item) => item.id === planId);
-  return plan?.milestones.find((item) => item.id === milestoneId) || null;
-}
-
-function formatMilestoneMeta(milestone, index, count, current) {
-  const status = milestone.done ? "完成" : (current ? "当前推进" : "待推进");
-  const dates = formatMilestoneDates(milestone);
-  return `${index + 1}/${count} · ${status}${dates ? ` · ${dates}` : ""}`;
-}
-
-function formatMilestoneDates(milestone) {
-  if (milestone.startDate && milestone.dueDate) return `${milestone.startDate} 至 ${milestone.dueDate}`;
-  if (milestone.startDate) return `始 ${milestone.startDate}`;
-  if (milestone.dueDate) return `止 ${milestone.dueDate}`;
+function formatPlanDates(item) {
+  if (item.startDate && item.dueDate) return `${item.startDate} 至 ${item.dueDate}`;
+  if (item.startDate) return `${item.startDate} 开始`;
+  if (item.dueDate) return `${item.dueDate} 截止`;
   return "";
 }
 
@@ -1683,7 +1697,7 @@ function renderRestCountdown() {
     return;
   }
   els.restCountdown.hidden = false;
-  els.restCountdown.textContent = `休息 ${formatSeconds(restRemainingSeconds)}`;
+  els.restCountdown.textContent = currentWindowMode === "bubble" ? formatSeconds(restRemainingSeconds) : `休息 ${formatSeconds(restRemainingSeconds)}`;
 }
 
 function primeAudioContext() {
@@ -1870,24 +1884,24 @@ function onRestToastPointerDown(event) {
 }
 
 function startBubbleDrag(event, surface) {
-  bubblePointer = { id: event.pointerId, startX: event.clientX, startY: event.clientY };
+  if (event.button !== 0 || !event.isPrimary) return;
+  const point = readPointerScreenPoint(event);
+  if (!point) return;
+  bubblePointer = { id: event.pointerId, startX: point.x, startY: point.y };
   bubbleDragSurface = surface;
   bubbleMoved = false;
   surface.setPointerCapture(event.pointerId);
   els.bubble.classList.add("is-dragging");
   if (surface === els.restToast) els.restToast.classList.add("is-dragging");
-  const point = readPointerScreenPoint(event);
-  if (point) desktopBridge?.beginWindowDrag?.(point.x, point.y);
+  desktopBridge?.beginWindowDrag?.(point.x, point.y);
 }
 
 function onBubblePointerMove(event) {
   if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
-  const dx = event.clientX - bubblePointer.startX;
-  const dy = event.clientY - bubblePointer.startY;
-  if (Math.abs(dx) + Math.abs(dy) > 4) bubbleMoved = true;
-  if (!desktopBridge?.dragWindowTo) return;
   const point = readPointerScreenPoint(event);
   if (!point) return;
+  if (Math.hypot(point.x - bubblePointer.startX, point.y - bubblePointer.startY) > 4) bubbleMoved = true;
+  if (!bubbleMoved || !desktopBridge?.dragWindowTo) return;
   pendingDragPoint = point;
   if (!dragFrame) {
     dragFrame = window.requestAnimationFrame(() => {
@@ -1947,7 +1961,6 @@ function onRestToastPointerUp(event) {
   bubblePointer = null;
   bubbleDragSurface = null;
   if (shouldOpen) {
-    hideRestToast();
     setAppWindowMode("panel");
   }
 }
@@ -2277,6 +2290,7 @@ function migrateSettings(settings = {}) {
     activeView: ["today", "focus", "knowledge", "plan"].includes(activeView) ? activeView : "today",
     theme: THEMES[theme] ? theme : "green",
     tags: Array.from(new Set([...(Array.isArray(settings.tags) ? settings.tags : []), ...DEFAULT_TAGS].filter(Boolean))),
+    panelPinned: settings.panelPinned !== false,
     showBubbleTimer: settings.showBubbleTimer !== false,
     soundPreset: REST_SOUND_PRESETS.includes(settings.soundPreset) ? settings.soundPreset : "chime",
     restTimerEnabled: settings.restTimerEnabled !== false,
