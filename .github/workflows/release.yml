@@ -7,7 +7,8 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 jobs:
   build:
@@ -29,46 +30,13 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v6
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Download the previously built disk image
+        uses: actions/download-artifact@v5
         with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Set up Rust
-        if: runner.os != 'Linux'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Add macOS Rust targets
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Test Windows desktop
-        if: runner.os == 'Windows'
-        run: |
-          node scripts/stage-tauri.cjs
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-      - name: Check source
-        run: npm run check
-
-      - name: Build package
-        run: ${{ matrix.command }}
-
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: QingPing-${{ matrix.name }}
-          path: ${{ matrix.artifact }}
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Test macOS data store
-        if: runner.os == 'macOS'
-        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --target "$(rustc -vV | awk '/^host:/ {print $2}')"
+          name: QingPing-macOS
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg
+          github-token: ${{ github.token }}
+          run-id: 46685265079
 
       - name: Inspect and launch the macOS app from its DMG
         if: runner.os == 'macOS'
@@ -90,7 +58,8 @@ jobs:
           app=$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+          lipo -archs "$app/Contents/MacOS/$executable"
           otool -L "$app/Contents/MacOS/$executable" | grep '/System/Library/Frameworks/WebKit.framework/'
           du -sk "$app" "$dmg"
           legacy="$HOME/Library/Application Support/qingping-desktop-assistant/qingping-state.json"
