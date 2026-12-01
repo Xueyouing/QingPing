@@ -58,25 +58,41 @@ jobs:
       - name: Build package
         run: ${{ matrix.command }}
 
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingPing-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Test macOS data store
         if: runner.os == 'macOS'
         run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --target "$(rustc -vV | awk '/^host:/ {print $2}')"
 
-      - name: Inspect macOS app bundle
+      - name: Inspect and launch the macOS app from its DMG
         if: runner.os == 'macOS'
         run: |
-          app=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)
+          dmg=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
+          test -n "$dmg"
+          mount="$RUNNER_TEMP/qingping-dmg"
+          mkdir -p "$mount"
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+          pid=""
+          cleanup() {
+            if [ -n "$pid" ]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            hdiutil detach "$mount" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          app=$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
           otool -L "$app/Contents/MacOS/$executable" | grep '/System/Library/Frameworks/WebKit.framework/'
-          du -sk "$app" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-
-      - name: Launch macOS app and verify data migration
-        if: runner.os == 'macOS'
-        run: |
-          app=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)
-          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          du -sk "$app" "$dmg"
           legacy="$HOME/Library/Application Support/qingping-desktop-assistant/qingping-state.json"
           migrated="$HOME/Library/Application Support/com.qingping.desktop/qingping-state.json"
           test ! -e "$legacy"
@@ -85,23 +101,15 @@ jobs:
           printf '%s\n' '{"tasks":[{"id":"migration-smoke","title":"Migration smoke test"}],"settings":{}}' > "$legacy"
           "$app/Contents/MacOS/$executable" > "$RUNNER_TEMP/qingping.log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do
             if grep -qs 'migration-smoke' "$migrated" && kill -0 "$pid" 2>/dev/null; then
+              printf '%s\n' 'The app started and copied the legacy data.'
               exit 0
             fi
             sleep 1
           done
           cat "$RUNNER_TEMP/qingping.log"
           exit 1
-
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: QingPing-${{ matrix.name }}
-          path: ${{ matrix.artifact }}
-          if-no-files-found: error
-          retention-days: 14
 
   release:
     name: Publish GitHub Release
