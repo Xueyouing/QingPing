@@ -17,18 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows
-            os: windows-latest
-            command: npm run dist:win
-            artifact: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           - name: macOS
-            os: macos-latest
+            os: macos-15-intel
             command: npm run dist:mac
             artifact: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          - name: Linux
-            os: ubuntu-latest
-            command: npm run dist:linux
-            artifact: release/*.AppImage
 
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
