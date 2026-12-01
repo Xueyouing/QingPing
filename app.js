@@ -167,6 +167,8 @@ const els = {
   resizeZones: [...document.querySelectorAll(".resize-zone")]
 };
 
+const nativeTagPopover = typeof els.tagPicker.showPopover === "function";
+const anchoredTagPopover = nativeTagPopover && CSS.supports("position-area", "block-end span-inline-end");
 const state = loadState();
 let timerId = null;
 let currentWindowMode = "panel";
@@ -228,16 +230,27 @@ function bindEvents() {
   els.tagSelect.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    if (!els.tagPicker.matches(":popover-open")) els.tagSelect.click();
+    if (els.tagSelect.getAttribute("aria-expanded") !== "true") els.tagSelect.click();
   });
-  els.tagPicker.addEventListener("toggle", (event) => {
-    if (event.newState !== "open") return;
-    const option = els.tagOptions.querySelector('[aria-pressed="true"]') || els.tagOptions.querySelector("button");
-    (option || els.tagCustomOption).focus();
-  });
+  if (nativeTagPopover) {
+    els.tagPicker.hidden = false;
+    els.tagPicker.addEventListener("toggle", (event) => updateTagPicker(event.newState === "open"));
+  } else {
+    document.body.appendChild(els.tagPicker);
+    els.tagSelect.addEventListener("click", () => {
+      els.tagPicker.hidden = !els.tagPicker.hidden;
+      updateTagPicker(!els.tagPicker.hidden);
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (!els.tagPicker.hidden && !els.tagPicker.contains(event.target) && !els.tagSelect.contains(event.target)) {
+        closeTagPicker();
+      }
+    });
+  }
+  if (!anchoredTagPopover) window.addEventListener("resize", positionTagPicker);
   els.tagPicker.addEventListener("keydown", navigateTagOptions);
   els.tagCustomOption.addEventListener("click", () => {
-    els.tagPicker.hidePopover();
+    closeTagPicker();
     renderTagSelects("__custom");
     els.customTagInput.focus();
   });
@@ -932,7 +945,7 @@ function renderMilestones(plan) {
 }
 
 function renderView() {
-  if (state.settings.activeView !== "today") els.tagPicker.hidePopover();
+  if (state.settings.activeView !== "today") closeTagPicker();
   els.viewTabs.forEach((button) => {
     const selected = button.dataset.view === state.settings.activeView;
     button.classList.toggle("is-active", selected);
@@ -973,6 +986,36 @@ function renderBubble() {
   els.bubble.setAttribute("aria-label", status ? `${status}，展开青萍` : "展开青萍");
 }
 
+function updateTagPicker(open) {
+  els.tagSelect.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  positionTagPicker();
+  const option = els.tagOptions.querySelector('[aria-pressed="true"]') || els.tagOptions.querySelector("button");
+  (option || els.tagCustomOption).focus();
+}
+
+function closeTagPicker() {
+  if (nativeTagPopover) els.tagPicker.hidePopover();
+  else els.tagPicker.hidden = true;
+  els.tagSelect.setAttribute("aria-expanded", "false");
+}
+
+function positionTagPicker() {
+  if (anchoredTagPopover || els.tagSelect.getAttribute("aria-expanded") !== "true") return;
+  const anchor = els.tagSelect.getBoundingClientRect();
+  const width = Math.min(Math.max(192, anchor.width), innerWidth - 20);
+  const topSpace = anchor.top - 13;
+  const bottomSpace = innerHeight - anchor.bottom - 13;
+  const style = els.tagPicker.style;
+  style.left = `${clamp(anchor.left, 10, innerWidth - width - 10)}px`;
+  style.width = `${width}px`;
+  const wantedHeight = Math.min(els.tagPicker.scrollHeight + 2, 304, innerHeight * .43);
+  const openUpward = bottomSpace < wantedHeight && topSpace > bottomSpace;
+  style.maxHeight = `${Math.min(wantedHeight, openUpward ? topSpace : bottomSpace)}px`;
+  style.top = openUpward ? "auto" : `${anchor.bottom + 5}px`;
+  style.bottom = openUpward ? `${innerHeight - anchor.top + 5}px` : "auto";
+}
+
 function renderTagSelects(selected = selectedTaskTag) {
   const tags = state.settings.tags;
   selectedTaskTag = selected === "__custom" || tags.includes(selected) ? selected : tags[0] || "";
@@ -990,7 +1033,7 @@ function renderTagSelects(selected = selectedTaskTag) {
     option.textContent = tag;
     option.setAttribute("aria-pressed", String(tag === selectedTaskTag));
     option.addEventListener("click", () => {
-      els.tagPicker.hidePopover();
+      closeTagPicker();
       renderTagSelects(tag);
       els.tagSelect.focus();
     });
@@ -998,9 +1041,16 @@ function renderTagSelects(selected = selectedTaskTag) {
     remove.addEventListener("click", () => deleteTag(tag));
     return row;
   }));
+  positionTagPicker();
 }
 
 function navigateTagOptions(event) {
+  if (!nativeTagPopover && event.key === "Escape") {
+    event.preventDefault();
+    closeTagPicker();
+    els.tagSelect.focus();
+    return;
+  }
   const options = [...els.tagOptions.querySelectorAll(".tag-option"), els.tagCustomOption];
   const option = event.target.closest(".tag-option-row")?.firstElementChild || event.target;
   const index = options.indexOf(option);
@@ -1035,6 +1085,7 @@ function deleteTag(tag) {
     showNotice("已恢复标签。");
     els.tagSelect.focus();
   });
+  positionTagPicker();
 }
 
 function renderSegmentQueue() {
@@ -1065,7 +1116,7 @@ function applyWindowMode(mode, switching = false) {
   document.body.classList.toggle("is-bubble", currentWindowMode === "bubble");
   els.panel.classList.toggle("is-open", currentWindowMode === "panel");
   if (currentWindowMode === "bubble") {
-    els.tagPicker.hidePopover();
+    closeTagPicker();
     els.settingsPanel.hidden = true;
     document.body.classList.remove("is-focus-guard");
   }
@@ -1629,7 +1680,7 @@ function deleteActivePlan() {
   renderPlans();
 }
 
-function exportHistory() {
+async function exportHistory() {
   const used = new Set();
   const rows = [["日期", "任务", "标签", "计划分钟", "实际分钟", "完成时间", "专注段", "今日心情评分", "回顾标题", "回顾内容", "回顾更新时间"]];
   state.history.forEach((item) => {
@@ -1656,10 +1707,21 @@ function exportHistory() {
       rows.push([day, "仅回顾", "", "", "", reflection.updatedAt || "", "", reflection.moodScore || "", reflection.title, reflection.content, reflection.updatedAt || ""]);
     }
   });
-  const blob = new Blob([`\ufeff${rows.map((row) => row.map(csvCell).join(",")).join("\n")}`], { type: "text/csv;charset=utf-8" });
+  const csv = `\ufeff${rows.map((row) => row.map(csvCell).join(",")).join("\n")}`;
+  const filename = `青萍历史任务-${todayKey()}.csv`;
+  if (desktopBridge?.exportCsv) {
+    try {
+      await desktopBridge.exportCsv(filename, csv);
+    } catch (error) {
+      console.warn("Qingping CSV export failed:", error);
+      showNotice("无法保存历史任务，请检查保存位置后重试。");
+    }
+    return;
+  }
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `青萍历史任务-${todayKey()}.csv`;
+  link.download = filename;
   link.click();
   URL.revokeObjectURL(link.href);
 }

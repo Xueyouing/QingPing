@@ -134,6 +134,28 @@ pub async fn save_state(app: AppHandle, state: Value) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub async fn export_csv(
+    window: WebviewWindow,
+    filename: String,
+    csv: String,
+) -> Result<bool, String> {
+    let Some(path) = window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("导出青萍历史任务")
+        .set_file_name(filename)
+        .add_filter("CSV", &["csv"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    fs::write(path.into_path().map_err(message)?, csv).map_err(message)?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn choose_image(window: WebviewWindow, title: String) -> Result<String, String> {
     let app = window.app_handle();
     let path = app

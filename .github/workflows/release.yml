@@ -24,7 +24,7 @@ jobs:
           - name: macOS
             os: macos-latest
             command: npm run dist:mac
-            artifact: release/*.dmg
+            artifact: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           - name: Linux
             os: ubuntu-latest
             command: npm run dist:linux
@@ -47,11 +47,15 @@ jobs:
         run: npm ci
 
       - name: Set up Rust
-        if: runner.os == 'Windows'
+        if: runner.os != 'Linux'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Test Windows desktop
-        if: runner.os == 'Windows'
+      - name: Add macOS Rust targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Test Tauri desktop
+        if: runner.os != 'Linux'
         run: |
           node scripts/stage-tauri.cjs
           cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -61,6 +65,39 @@ jobs:
 
       - name: Build package
         run: ${{ matrix.command }}
+
+      - name: Inspect macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          app=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)
+          test -n "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          otool -L "$app/Contents/MacOS/$executable" | grep '/System/Library/Frameworks/WebKit.framework/'
+          du -sk "$app" src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+      - name: Launch macOS app and verify data migration
+        if: runner.os == 'macOS'
+        run: |
+          app=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          legacy="$HOME/Library/Application Support/qingping-desktop-assistant/qingping-state.json"
+          migrated="$HOME/Library/Application Support/com.qingping.desktop/qingping-state.json"
+          test ! -e "$legacy"
+          test ! -e "$migrated"
+          mkdir -p "$(dirname "$legacy")"
+          printf '%s\n' '{"tasks":[{"id":"migration-smoke","title":"Migration smoke test"}],"settings":{}}' > "$legacy"
+          "$app/Contents/MacOS/$executable" > "$RUNNER_TEMP/qingping.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if grep -qs 'migration-smoke' "$migrated" && kill -0 "$pid" 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/qingping.log"
+          exit 1
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v4

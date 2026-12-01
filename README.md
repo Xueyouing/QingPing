@@ -89,9 +89,10 @@ PC端市面上没有符合本人需求的产品：作为一个桌面气泡小工
 | 平台 | 桌面运行时 | 系统功能 |
 | --- | --- | --- |
 | Windows | Tauri 2、Rust 和 Microsoft Edge WebView2 | `src-tauri/` 负责透明窗口、托盘、开机自启和文件读写 |
-| macOS / Linux | Electron 和 Node.js | `electron-main.js` 和 `preload.js` 提供桌面功能 |
+| macOS | Tauri 2、Rust 和系统 WKWebView | `src-tauri/` 负责菜单栏图标、透明窗口和文件读写 |
+| Linux | Electron 和 Node.js | `electron-main.js` 和 `preload.js` 提供桌面功能 |
 
-`tauri-bridge.js` 将 Windows 的桌面功能接入 `app.js`。Windows 安装器使用系统的共享 WebView2。若机器缺少该运行时，安装器会从微软下载。
+`tauri-bridge.js` 将 Windows 和 macOS 的桌面功能接入 `app.js`。Windows 安装器使用系统的共享 WebView2。若机器缺少该运行时，安装器会从微软下载。
 
 ## 下载
 
@@ -100,14 +101,14 @@ PC端市面上没有符合本人需求的产品：作为一个桌面气泡小工
 | 系统 | 文件 | 说明 |
 | --- | --- | --- |
 | Windows 10/11 x64 | `.exe` | NSIS 安装程序 |
-| macOS Intel / Apple 芯片 | `.dmg` | Universal 通用安装镜像 |
+| macOS 12+ Intel / Apple 芯片 | `.dmg` | Universal 通用安装镜像 |
 | Linux x64 | `.AppImage` | 添加执行权限后直接运行 |
 
 当前发布包没有商业代码签名。Windows 首次启动可能显示“未知发布者”；macOS 可能需要在“隐私与安全性”中确认打开。源码和 Release 附件都来自本仓库的 GitHub Actions。
 
 ## 本地开发
 
-需要 Node.js 20 或更高版本。Windows 还需要 Rust MSVC 工具链、Microsoft C++ Build Tools 和 Windows SDK。安装步骤见 [Tauri 开发环境说明](https://v2.tauri.app/start/prerequisites/#windows)。
+需要 Node.js 22.12 或更高版本。Windows 构建需要 Rust MSVC 工具链、Microsoft C++ Build Tools 和 Windows SDK。macOS 构建需要 Rust 和 Xcode 命令行工具。安装步骤见 [Tauri 开发环境说明](https://v2.tauri.app/start/prerequisites/)。
 
 ```bash
 git clone https://github.com/Xueyouing/QingPing.git
@@ -132,13 +133,13 @@ npm run dist:mac
 npm run dist:linux
 ```
 
-Windows 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`，macOS 和 Linux 构建产物位于 `release/`。仓库中的 [GitHub Actions 工作流](.github/workflows/release.yml) 会在推送 `v*` 标签时并行构建三个平台，并创建同一版本的 Release。
+macOS 通用包需要先运行 `rustup target add aarch64-apple-darwin x86_64-apple-darwin`。Windows 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`，macOS 镜像位于 `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`，Linux 构建产物位于 `release/`。仓库中的 [GitHub Actions 工作流](.github/workflows/release.yml) 会在推送 `v*` 标签时并行构建三个平台，并创建同一版本的 Release。
 
 ## 本地数据与隐私
 
 Windows 版把任务、设置、感想、计划和历史保存在 `%APPDATA%/com.qingping.desktop/qingping-state.json`。首次启动会自动从原 Electron 版复制数据，旧档案仍可用于回退。旧版开机自启由操作系统单独管理，切换版本时可在新版设置中重新启用。
 
-macOS 和 Linux 继续使用 Electron 的 `userData` 目录及原有 JSON 文件。各平台均可从托盘菜单打开数据目录。
+macOS 版将数据保存在 `~/Library/Application Support/com.qingping.desktop/qingping-state.json`，首次打开会复制旧 Electron 版里的任务、计划、历史和设置。旧版开机自启由系统单独管理，可在新版设置里重新启用。Linux 使用 Electron 的 `userData` 目录。各平台均可从托盘菜单打开数据目录。
 
 ## 参与开发
 

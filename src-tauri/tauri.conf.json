@@ -19,6 +19,7 @@
       "minHeight": 660,
       "center": true,
       "visible": false,
+      "acceptFirstMouse": true,
       "transparent": true,
       "decorations": false,
       "shadow": false,

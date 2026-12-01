@@ -9,9 +9,14 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, PhysicalPosition, WebviewWindow, WindowEvent,
+    AppHandle, Manager, WebviewWindow, WindowEvent,
 };
 use tauri_plugin_autostart::ManagerExt;
+
+#[cfg(windows)]
+const OPEN_DIRECTORY: &str = "explorer.exe";
+#[cfg(target_os = "macos")]
+const OPEN_DIRECTORY: &str = "open";
 
 #[tauri::command]
 fn get_auto_start(app: AppHandle) -> Result<bool, String> {
@@ -64,7 +69,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             "data" => {
                 let store = app.state::<store::Store>();
                 let result = fs::create_dir_all(&store.directory)
-                    .and_then(|_| Command::new("explorer.exe").arg(&store.directory).spawn());
+                    .and_then(|_| Command::new(OPEN_DIRECTORY).arg(&store.directory).spawn());
                 if let Err(error) = result {
                     eprintln!("Could not open data directory: {error}");
                 }
@@ -76,18 +81,19 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
-                position,
+                position: _position,
                 ..
             } = event
             {
                 if let Some(window) = tray.app_handle().get_webview_window("main") {
-                    let point =
-                        PhysicalPosition::new(position.x.round() as i32, position.y.round() as i32);
-                    report(desktop::change_mode(
-                        &window,
-                        desktop::Mode::Bubble,
-                        Some(point),
+                    #[cfg(windows)]
+                    let point = Some(tauri::PhysicalPosition::new(
+                        _position.x.round() as i32,
+                        _position.y.round() as i32,
                     ));
+                    #[cfg(target_os = "macos")]
+                    let point = desktop::cursor(&window).ok();
+                    report(desktop::change_mode(&window, desktop::Mode::Bubble, point));
                 }
             }
         })
@@ -102,7 +108,7 @@ fn report<T>(result: Result<T, String>) {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 report(desktop::change_mode(&window, desktop::Mode::Panel, None));
@@ -121,6 +127,7 @@ fn main() {
             store::save_state,
             store::choose_image,
             store::image_url,
+            store::export_csv,
             get_auto_start,
             set_auto_start,
             desktop::get_window_mode,
@@ -133,6 +140,9 @@ fn main() {
         .setup(|app| {
             app.manage(store::Store::new(app.handle())?);
             app.manage(desktop::Desktop::default());
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 desktop::remove_native_caption(&window).map_err(std::io::Error::other)?;
             }
@@ -146,6 +156,7 @@ fn main() {
                         api.prevent_close();
                         report(desktop::change_mode(&view, desktop::Mode::Bubble, None));
                     }
+                    #[cfg(windows)]
                     WindowEvent::ScaleFactorChanged { .. } => {
                         let handle = view.clone();
                         let _ = view
@@ -155,6 +166,17 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Qingping could not start");
+    #[cfg(windows)]
+    app.run(|_, _| {});
+    #[cfg(target_os = "macos")]
+    app.run(|app, event| {
+        if let tauri::RunEvent::Reopen { .. } = event {
+            if let Some(window) = app.get_webview_window("main") {
+                report(desktop::change_mode(&window, desktop::Mode::Panel, None));
+                report(window.set_focus().map_err(|error| error.to_string()));
+            }
+        }
+    });
 }

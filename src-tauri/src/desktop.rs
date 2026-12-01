@@ -1,7 +1,10 @@
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
 use tauri::{Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewWindow};
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn},
@@ -18,8 +21,10 @@ use windows_sys::Win32::{
 
 const PANEL_DEFAULT: (i32, i32) = (520, 720);
 const PANEL_MIN: (i32, i32) = (500, 660);
+#[cfg(windows)]
 const CAPTION_STYLES: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
 // The .bubble rule in styles.css leaves a three-CSS-pixel margin around the circle.
+#[cfg(windows)]
 const BUBBLE_EDGE_MARGIN: f64 = 3.0;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -52,21 +57,20 @@ impl Bounds {
     }
 
     fn fit(self, monitor: &Monitor) -> Self {
-        let area = monitor.work_area();
-        let width = self.width.min(area.size.width as i32);
-        let height = self.height.min(area.size.height as i32);
+        let area = work_area(monitor);
+        let width = self.width.min(area.width);
+        let height = self.height.min(area.height);
         Self {
-            x: self.x.clamp(
-                area.position.x,
-                area.position.x + area.size.width as i32 - width,
-            ),
-            y: self.y.clamp(
-                area.position.y,
-                area.position.y + area.size.height as i32 - height,
-            ),
+            x: self.x.clamp(area.x, area.x + area.width - width),
+            y: self.y.clamp(area.y, area.y + area.height - height),
             width,
             height,
         }
+    }
+
+    fn contains(self, point: PhysicalPosition<i32>) -> bool {
+        (self.x..self.x + self.width).contains(&point.x)
+            && (self.y..self.y + self.height).contains(&point.y)
     }
 }
 
@@ -127,10 +131,12 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+#[cfg(windows)]
 fn os_error() -> String {
     std::io::Error::last_os_error().to_string()
 }
 
+#[cfg(windows)]
 fn hwnd(window: &WebviewWindow) -> Result<HWND, String> {
     window
         .hwnd()
@@ -138,6 +144,7 @@ fn hwnd(window: &WebviewWindow) -> Result<HWND, String> {
         .map_err(message)
 }
 
+#[cfg(windows)]
 pub fn remove_native_caption(window: &WebviewWindow) -> Result<(), String> {
     let raw = hwnd(window)?;
     unsafe {
@@ -162,6 +169,7 @@ pub fn remove_native_caption(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn client_frame_proc(
     raw: HWND,
     message: u32,
@@ -179,7 +187,8 @@ unsafe extern "system" fn client_frame_proc(
     DefSubclassProc(raw, message, wparam, lparam)
 }
 
-fn cursor() -> Result<PhysicalPosition<i32>, String> {
+#[cfg(windows)]
+fn cursor(_window: &WebviewWindow) -> Result<PhysicalPosition<i32>, String> {
     let mut point = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut point) } == 0 {
         return Err(os_error());
@@ -187,6 +196,20 @@ fn cursor() -> Result<PhysicalPosition<i32>, String> {
     Ok(PhysicalPosition::new(point.x, point.y))
 }
 
+#[cfg(target_os = "macos")]
+pub fn cursor(window: &WebviewWindow) -> Result<PhysicalPosition<i32>, String> {
+    let scale = window
+        .primary_monitor()
+        .map_err(message)?
+        .map_or(1.0, |monitor| monitor.scale_factor());
+    let point = window.cursor_position().map_err(message)?;
+    Ok(PhysicalPosition::new(
+        (point.x / scale).round() as i32,
+        (point.y / scale).round() as i32,
+    ))
+}
+
+#[cfg(windows)]
 fn bounds(window: &WebviewWindow) -> Result<Bounds, String> {
     let mut rect = RECT {
         left: 0,
@@ -205,6 +228,7 @@ fn bounds(window: &WebviewWindow) -> Result<Bounds, String> {
     })
 }
 
+#[cfg(windows)]
 fn set_bounds(window: &WebviewWindow, target: Bounds) -> Result<bool, String> {
     let current = bounds(window)?;
     let size_changed = current.width != target.width || current.height != target.height;
@@ -234,10 +258,83 @@ fn set_bounds(window: &WebviewWindow, target: Bounds) -> Result<bool, String> {
     Ok(size_changed)
 }
 
-fn monitor_at(window: &WebviewWindow, point: PhysicalPosition<i32>) -> Result<Monitor, String> {
-    window
-        .monitor_from_point(f64::from(point.x), f64::from(point.y))
+#[cfg(target_os = "macos")]
+fn bounds(window: &WebviewWindow) -> Result<Bounds, String> {
+    let scale = window.scale_factor().map_err(message)?;
+    let position = window
+        .outer_position()
         .map_err(message)?
+        .to_logical::<i32>(scale);
+    let size = window
+        .outer_size()
+        .map_err(message)?
+        .to_logical::<i32>(scale);
+    Ok(Bounds {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn set_bounds(window: &WebviewWindow, target: Bounds) -> Result<bool, String> {
+    let current = bounds(window)?;
+    let size_changed = current.width != target.width || current.height != target.height;
+    if size_changed {
+        window
+            .set_size(LogicalSize::new(target.width, target.height))
+            .map_err(message)?;
+    }
+    if size_changed || current.x != target.x || current.y != target.y {
+        window
+            .set_position(LogicalPosition::new(target.x, target.y))
+            .map_err(message)?;
+    }
+    Ok(size_changed)
+}
+
+// AppKit uses points. Win32 expects a physical rectangle across displays.
+fn geometry_scale(display_scale: f64) -> f64 {
+    if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        display_scale
+    }
+}
+
+fn work_area(monitor: &Monitor) -> Bounds {
+    let area = monitor.work_area();
+    let scale = geometry_scale(monitor.scale_factor()) / monitor.scale_factor();
+    Bounds {
+        x: px(area.position.x, scale),
+        y: px(area.position.y, scale),
+        width: px(area.size.width as i32, scale),
+        height: px(area.size.height as i32, scale),
+    }
+}
+
+fn monitor_at(window: &WebviewWindow, point: PhysicalPosition<i32>) -> Result<Monitor, String> {
+    #[cfg(windows)]
+    let monitor = window
+        .monitor_from_point(f64::from(point.x), f64::from(point.y))
+        .map_err(message)?;
+    #[cfg(target_os = "macos")]
+    let monitor = window
+        .available_monitors()
+        .map_err(message)?
+        .into_iter()
+        .find(|monitor| {
+            let scale = 1.0 / monitor.scale_factor();
+            Bounds {
+                x: px(monitor.position().x, scale),
+                y: px(monitor.position().y, scale),
+                width: px(monitor.size().width as i32, scale),
+                height: px(monitor.size().height as i32, scale),
+            }
+            .contains(point)
+        });
+    monitor
         .or(window.current_monitor().map_err(message)?)
         .or(window.primary_monitor().map_err(message)?)
         .ok_or_else(|| "No available display".into())
@@ -252,8 +349,9 @@ pub fn initialize_viewport(window: &WebviewWindow, webview_scale: f64) -> Result
     if current_mode(window) == Mode::Panel {
         let current = bounds(window)?;
         let monitor = monitor_at(window, current.centered())?;
-        let width = px(PANEL_DEFAULT.0, webview_scale);
-        let height = px(PANEL_DEFAULT.1, webview_scale);
+        let scale = geometry_scale(window.scale_factor().map_err(message)?) * scale_ratio;
+        let width = px(PANEL_DEFAULT.0, scale);
+        let height = px(PANEL_DEFAULT.1, scale);
         let center = current.centered();
         set_bounds(
             window,
@@ -294,15 +392,16 @@ fn set_panel_minimum(
     monitor: &Monitor,
     scale_ratio: f64,
 ) -> Result<(), String> {
-    let area = monitor.work_area();
-    let scale = monitor.scale_factor();
+    let area = work_area(monitor);
+    let scale = geometry_scale(monitor.scale_factor());
     let minimum = LogicalSize::new(
-        (f64::from(PANEL_MIN.0) * scale_ratio).min(f64::from(area.size.width) / scale),
-        (f64::from(PANEL_MIN.1) * scale_ratio).min(f64::from(area.size.height) / scale),
+        (f64::from(PANEL_MIN.0) * scale_ratio).min(f64::from(area.width) / scale),
+        (f64::from(PANEL_MIN.1) * scale_ratio).min(f64::from(area.height) / scale),
     );
     window.set_min_size(Some(minimum)).map_err(message)
 }
 
+#[cfg(windows)]
 pub fn refresh_shape(window: &WebviewWindow) -> Result<(), String> {
     let raw = hwnd(window)?;
     let size = bounds(window)?;
@@ -337,6 +436,12 @@ pub fn refresh_shape(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn refresh_shape(_window: &WebviewWindow) -> Result<(), String> {
+    // The transparent WKWebView draws the circular bubble directly.
+    Ok(())
+}
+
 pub fn current_mode(window: &WebviewWindow) -> Mode {
     window
         .state::<Desktop>()
@@ -352,7 +457,7 @@ pub fn change_mode(
     anchor: Option<PhysicalPosition<i32>>,
 ) -> Result<Mode, String> {
     let current = bounds(window)?;
-    let current_scale = window.scale_factor().map_err(message)?;
+    let current_scale = geometry_scale(window.scale_factor().map_err(message)?);
     let desktop = window.state::<Desktop>();
     let (same_mode, saved_panel, pinned, bubble_size, scale_ratio) = {
         let mut state = desktop.0.lock().map_err(message)?;
@@ -374,7 +479,7 @@ pub fn change_mode(
     }
 
     let monitor = monitor_at(window, anchor.unwrap_or_else(|| current.centered()))?;
-    let scale = monitor.scale_factor() * scale_ratio;
+    let scale = geometry_scale(monitor.scale_factor()) * scale_ratio;
     let target = match mode {
         Mode::Bubble => {
             let size = px(bubble_size, scale);
@@ -404,12 +509,7 @@ pub fn change_mode(
                 height: px(height, scale),
             };
             if let Some((saved, _)) = saved_panel {
-                let area = monitor.work_area();
-                let center = saved.centered();
-                if (area.position.x..area.position.x + area.size.width as i32).contains(&center.x)
-                    && (area.position.y..area.position.y + area.size.height as i32)
-                        .contains(&center.y)
-                {
+                if work_area(&monitor).contains(saved.centered()) {
                     target.x = saved.x;
                     target.y = saved.y;
                 }
@@ -474,7 +574,7 @@ pub fn set_bubble_size(window: WebviewWindow, size: i32) -> Result<i32, String> 
     if resize {
         let current = bounds(&window)?;
         let monitor = monitor_at(&window, current.centered())?;
-        let size = px(size, monitor.scale_factor() * scale_ratio);
+        let size = px(size, geometry_scale(monitor.scale_factor()) * scale_ratio);
         let target = Bounds {
             x: current.x + (current.width - size) / 2,
             y: current.y + (current.height - size) / 2,
@@ -504,7 +604,7 @@ pub fn pointer_gesture(
                 return Ok(());
             }
             let gesture = Gesture {
-                start: cursor()?,
+                start: cursor(&window)?,
                 bounds: bounds(&window)?,
                 edge,
             };
@@ -522,7 +622,7 @@ pub fn pointer_gesture(
             let Some(gesture) = gesture else {
                 return Ok(());
             };
-            let position = cursor()?;
+            let position = cursor(&window)?;
             let dx = position.x - gesture.start.x;
             let dy = position.y - gesture.start.y;
             if matches!(phase, Phase::End) {
@@ -535,10 +635,11 @@ pub fn pointer_gesture(
             }
             let original = gesture.bounds;
             let target = if let Some(edge) = gesture.edge {
-                let scale = window.scale_factor().map_err(message)? * scale_ratio;
+                let scale = geometry_scale(window.scale_factor().map_err(message)?) * scale_ratio;
                 resize(original, edge, dx, dy, scale)
             } else {
-                let scale = monitor_at(&window, position)?.scale_factor() * scale_ratio;
+                let scale =
+                    geometry_scale(monitor_at(&window, position)?.scale_factor()) * scale_ratio;
                 let size = px(bubble_size, scale);
                 Bounds {
                     x: original.x + dx,

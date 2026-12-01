@@ -49,6 +49,9 @@
     endWindowResize: () => queueGesture("end"),
     chooseBackgroundImage: () => chooseImage("选择青萍背景图片"),
     chooseBubbleImage: () => chooseImage("选择青萍气泡图片"),
+    exportCsv: navigator.platform.startsWith("Mac")
+      ? (filename, csv) => invoke("export_csv", { filename, csv })
+      : undefined,
     imageUrl: (path) => {
       if (!displayImage.has(path)) {
         const source = invoke("image_url", { path }).catch((error) => {
