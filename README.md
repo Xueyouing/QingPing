@@ -48,7 +48,7 @@ PC端市面上没有符合本人需求的产品：作为一个桌面气泡小工
 - 倒计时与正计时
 - 默认 45 分钟，支持直接编辑时间
 - 支持多个倒计时段排队
-- 计时结束后显示青萍浮出动画、休息计时和可选音效
+- 计时结束后在桌面气泡内显示涟漪、休息计时和可选音效
 
 ### 回顾与感想
 
@@ -69,7 +69,7 @@ PC端市面上没有符合本人需求的产品：作为一个桌面气泡小工
 - 面板与悬浮气泡一键切换
 - 气泡尺寸、透明度、计时显示和图片可自定义
 - 主题配色、预设背景和本地背景图片
-- 面板透明度、系统通知和开机自启
+- 面板透明度和开机自启
 - 竹铃、清泉、晚风三套结束音效，可立即试听
 - 历史记录导出为 CSV
 
@@ -84,55 +84,18 @@ PC端市面上没有符合本人需求的产品：作为一个桌面气泡小工
 
 ## 项目架构
 
-青萍是一个完全运行在用户电脑上的 Electron 应用，没有传统的网络后端和远程数据库。
+青萍在本机运行，任务、计划和感想保存在本地。三个平台共用 HTML、CSS 和 JavaScript 界面。
 
-```mermaid
-flowchart TB
-    User["用户操作"]
-    Frontend["界面层<br/>index.html + styles.css"]
-    Logic["业务逻辑<br/>app.js"]
-    Bridge["安全桥<br/>preload.js"]
-    Main["Electron 主进程<br/>electron-main.js"]
-    System["操作系统<br/>窗口、托盘、通知、文件"]
-    Storage["本地数据<br/>JSON + localStorage"]
+| 平台 | 桌面运行时 | 系统功能 |
+| --- | --- | --- |
+| Windows | Tauri 2、Rust 和 Microsoft Edge WebView2 | `src-tauri/` 负责透明窗口、托盘、开机自启和文件读写 |
+| macOS / Linux | Electron 和 Node.js | `electron-main.js` 和 `preload.js` 提供桌面功能 |
 
-    User --> Frontend
-    Frontend --> Logic
-    Logic --> Bridge
-    Bridge --> Main
-    Main --> System
-    Logic --> Storage
-    Main --> Storage
-```
-
-### 技术栈
-
-| 技术 | 用途 |
-| --- | --- |
-| HTML / CSS | 页面结构、主题、布局与动画 |
-| JavaScript | 任务、计时、回顾、感想和计划逻辑 |
-| Electron | 桌面窗口、托盘、通知、开机自启和文件能力 |
-| Node.js | Electron 主进程运行环境 |
-| Electron Builder | Windows、macOS 和 Linux 安装包构建 |
-| NSIS | Windows 安装向导 |
-
-### 主要文件
-
-```text
-QingPing/
-├── electron-main.js    # Electron 主进程与系统能力
-├── preload.js          # 渲染进程和主进程之间的安全桥
-├── index.html          # 页面结构
-├── styles.css          # 视觉与动画
-├── app.js              # 业务状态和交互逻辑
-├── assets/             # 图标与本地图片
-├── promo/              # 宣传图与制作脚本
-└── package.json        # 依赖、运行和构建配置
-```
+`tauri-bridge.js` 将 Windows 的桌面功能接入 `app.js`。Windows 安装器使用系统的共享 WebView2。若机器缺少该运行时，安装器会从微软下载。
 
 ## 下载
 
-正式版本发布在 [GitHub Releases](https://github.com/Xueyouing/QingPing/releases)。青萍 V1.0 提供：
+正式版本发布在 [GitHub Releases](https://github.com/Xueyouing/QingPing/releases)。各平台使用以下安装格式。
 
 | 系统 | 文件 | 说明 |
 | --- | --- | --- |
@@ -144,7 +107,7 @@ QingPing/
 
 ## 本地开发
 
-需要 Node.js 20 或更高版本。
+需要 Node.js 20 或更高版本。Windows 还需要 Rust MSVC 工具链、Microsoft C++ Build Tools 和 Windows SDK。安装步骤见 [Tauri 开发环境说明](https://v2.tauri.app/start/prerequisites/#windows)。
 
 ```bash
 git clone https://github.com/Xueyouing/QingPing.git
@@ -169,16 +132,13 @@ npm run dist:mac
 npm run dist:linux
 ```
 
-构建结果位于 `release/`。仓库中的 [GitHub Actions 工作流](.github/workflows/release.yml) 会在推送 `v*` 标签时并行构建三个平台，并创建同一版本的 Release。
+Windows 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`，macOS 和 Linux 构建产物位于 `release/`。仓库中的 [GitHub Actions 工作流](.github/workflows/release.yml) 会在推送 `v*` 标签时并行构建三个平台，并创建同一版本的 Release。
 
 ## 本地数据与隐私
 
-桌面数据保存在 Electron 的 `userData` 目录：
+Windows 版把任务、设置、感想、计划和历史保存在 `%APPDATA%/com.qingping.desktop/qingping-state.json`。首次启动会自动从原 Electron 版复制数据，旧档案仍可用于回退。旧版开机自启由操作系统单独管理，切换版本时可在新版设置中重新启用。
 
-- `qingping-state.json`：任务、设置、感想和计划
-- `qingping-history.json`：历史完成记录备份
-
-托盘菜单中的“打开数据目录”可以直接进入该目录。仓库不会提交用户数据、背景图片或其他本地设置。
+macOS 和 Linux 继续使用 Electron 的 `userData` 目录及原有 JSON 文件。各平台均可从托盘菜单打开数据目录。
 
 ## 参与开发
 

@@ -20,7 +20,7 @@ jobs:
           - name: Windows
             os: windows-latest
             command: npm run dist:win
-            artifact: release/*.exe
+            artifact: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           - name: macOS
             os: macos-latest
             command: npm run dist:mac
@@ -40,11 +40,21 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Set up Rust
+        if: runner.os == 'Windows'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Windows desktop
+        if: runner.os == 'Windows'
+        run: |
+          node scripts/stage-tauri.cjs
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Check source
         run: npm run check
@@ -83,5 +93,5 @@ jobs:
           gh release create "${{ github.ref_name }}"
           release-assets/*
           --verify-tag
-          --title "青萍 V1.0"
+          --title "青萍 ${{ github.ref_name }}"
           --notes-file RELEASE_NOTES.md

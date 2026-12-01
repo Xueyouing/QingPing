@@ -1,0 +1,575 @@
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use tauri::{Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, WebviewWindow};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{CreateEllipticRgn, DeleteObject, SetWindowRgn},
+    UI::{
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{
+            GetCursorPos, GetWindowLongW, GetWindowRect, SetWindowLongW, SetWindowPos, GWL_STYLE,
+            STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_SYSMENU,
+        },
+    },
+};
+
+const PANEL_DEFAULT: (i32, i32) = (520, 720);
+const PANEL_MIN: (i32, i32) = (500, 660);
+const CAPTION_STYLES: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+// The .bubble rule in styles.css leaves a three-CSS-pixel margin around the circle.
+const BUBBLE_EDGE_MARGIN: f64 = 3.0;
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Panel,
+    Bubble,
+}
+
+impl Mode {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Panel => Self::Bubble,
+            Self::Bubble => Self::Panel,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+impl Bounds {
+    fn centered(self) -> PhysicalPosition<i32> {
+        PhysicalPosition::new(self.x + self.width / 2, self.y + self.height / 2)
+    }
+
+    fn fit(self, monitor: &Monitor) -> Self {
+        let area = monitor.work_area();
+        let width = self.width.min(area.size.width as i32);
+        let height = self.height.min(area.size.height as i32);
+        Self {
+            x: self.x.clamp(
+                area.position.x,
+                area.position.x + area.size.width as i32 - width,
+            ),
+            y: self.y.clamp(
+                area.position.y,
+                area.position.y + area.size.height as i32 - height,
+            ),
+            width,
+            height,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Gesture {
+    start: PhysicalPosition<i32>,
+    bounds: Bounds,
+    edge: Option<Edge>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    N,
+    S,
+    W,
+    E,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    BeginMove,
+    BeginResize,
+    Update,
+    End,
+}
+
+struct WindowState {
+    mode: Mode,
+    pinned: bool,
+    bubble_size: i32,
+    webview_scale_ratio: f64,
+    panel: Option<(Bounds, f64)>,
+    gesture: Option<Gesture>,
+}
+
+pub struct Desktop(Mutex<WindowState>);
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self(Mutex::new(WindowState {
+            mode: Mode::Panel,
+            pinned: true,
+            bubble_size: 84,
+            webview_scale_ratio: 1.0,
+            panel: None,
+            gesture: None,
+        }))
+    }
+}
+
+fn message(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn os_error() -> String {
+    std::io::Error::last_os_error().to_string()
+}
+
+fn hwnd(window: &WebviewWindow) -> Result<HWND, String> {
+    window
+        .hwnd()
+        .map(|handle| handle.0 as HWND)
+        .map_err(message)
+}
+
+pub fn remove_native_caption(window: &WebviewWindow) -> Result<(), String> {
+    let raw = hwnd(window)?;
+    unsafe {
+        if SetWindowSubclass(raw, Some(client_frame_proc), 1, 0) == 0 {
+            return Err(os_error());
+        }
+        let style = GetWindowLongW(raw, GWL_STYLE) as u32;
+        SetWindowLongW(raw, GWL_STYLE, (style & !CAPTION_STYLES) as i32);
+        if SetWindowPos(
+            raw,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            return Err(os_error());
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn client_frame_proc(
+    raw: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE && lparam != 0 {
+        // Tao reapplies the caption flags when visibility, resizing, or pinning changes.
+        (*(lparam as *mut STYLESTRUCT)).styleNew &= !CAPTION_STYLES;
+    } else if message == WM_NCDESTROY {
+        RemoveWindowSubclass(raw, Some(client_frame_proc), id);
+    }
+    DefSubclassProc(raw, message, wparam, lparam)
+}
+
+fn cursor() -> Result<PhysicalPosition<i32>, String> {
+    let mut point = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return Err(os_error());
+    }
+    Ok(PhysicalPosition::new(point.x, point.y))
+}
+
+fn bounds(window: &WebviewWindow) -> Result<Bounds, String> {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(hwnd(window)?, &mut rect) } == 0 {
+        return Err(os_error());
+    }
+    Ok(Bounds {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    })
+}
+
+fn set_bounds(window: &WebviewWindow, target: Bounds) -> Result<bool, String> {
+    let current = bounds(window)?;
+    let size_changed = current.width != target.width || current.height != target.height;
+    if !size_changed && current.x == target.x && current.y == target.y {
+        return Ok(false);
+    }
+    let size_flags = if size_changed {
+        SWP_NOCOPYBITS
+    } else {
+        SWP_NOSIZE
+    };
+    // Win32 consumes a single physical rectangle, including when crossing displays with different DPI.
+    if unsafe {
+        SetWindowPos(
+            hwnd(window)?,
+            std::ptr::null_mut(),
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            SWP_NOZORDER | SWP_NOACTIVATE | size_flags,
+        )
+    } == 0
+    {
+        return Err(os_error());
+    }
+    Ok(size_changed)
+}
+
+fn monitor_at(window: &WebviewWindow, point: PhysicalPosition<i32>) -> Result<Monitor, String> {
+    window
+        .monitor_from_point(f64::from(point.x), f64::from(point.y))
+        .map_err(message)?
+        .or(window.current_monitor().map_err(message)?)
+        .or(window.primary_monitor().map_err(message)?)
+        .ok_or_else(|| "No available display".into())
+}
+
+fn px(length: i32, scale: f64) -> i32 {
+    (f64::from(length) * scale).round() as i32
+}
+
+pub fn initialize_viewport(window: &WebviewWindow, webview_scale: f64) -> Result<(), String> {
+    let scale_ratio = set_viewport_scale(window.clone(), webview_scale)?;
+    if current_mode(window) == Mode::Panel {
+        let current = bounds(window)?;
+        let monitor = monitor_at(window, current.centered())?;
+        let width = px(PANEL_DEFAULT.0, webview_scale);
+        let height = px(PANEL_DEFAULT.1, webview_scale);
+        let center = current.centered();
+        set_bounds(
+            window,
+            Bounds {
+                x: center.x - width / 2,
+                y: center.y - height / 2,
+                width,
+                height,
+            }
+            .fit(&monitor),
+        )?;
+        set_panel_minimum(window, &monitor, scale_ratio)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_viewport_scale(window: WebviewWindow, webview_scale: f64) -> Result<f64, String> {
+    if !webview_scale.is_finite() || !(0.5..=8.0).contains(&webview_scale) {
+        return Err("Invalid browser scale".into());
+    }
+    // Windows' window DPI and WebView2's CSS pixel ratio can differ with custom display scaling.
+    let ratio = webview_scale / window.scale_factor().map_err(message)?;
+    let bubble = {
+        let desktop = window.state::<Desktop>();
+        let mut state = desktop.0.lock().map_err(message)?;
+        state.webview_scale_ratio = ratio;
+        state.mode == Mode::Bubble
+    };
+    if bubble {
+        refresh_shape(&window)?;
+    }
+    Ok(ratio)
+}
+
+fn set_panel_minimum(
+    window: &WebviewWindow,
+    monitor: &Monitor,
+    scale_ratio: f64,
+) -> Result<(), String> {
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let minimum = LogicalSize::new(
+        (f64::from(PANEL_MIN.0) * scale_ratio).min(f64::from(area.size.width) / scale),
+        (f64::from(PANEL_MIN.1) * scale_ratio).min(f64::from(area.size.height) / scale),
+    );
+    window.set_min_size(Some(minimum)).map_err(message)
+}
+
+pub fn refresh_shape(window: &WebviewWindow) -> Result<(), String> {
+    let raw = hwnd(window)?;
+    let size = bounds(window)?;
+    let (mode, ratio) = {
+        let desktop = window.state::<Desktop>();
+        let state = desktop.0.lock().map_err(message)?;
+        (state.mode, state.webview_scale_ratio)
+    };
+    let region = if mode == Mode::Bubble {
+        let scale = window.scale_factor().map_err(message)? * ratio;
+        // Round inward so the transparent margin cannot show copied pixels from the panel.
+        let inset =
+            ((BUBBLE_EDGE_MARGIN * scale).ceil() as i32).min((size.width.min(size.height) - 1) / 2);
+        let region =
+            unsafe { CreateEllipticRgn(inset, inset, size.width - inset, size.height - inset) };
+        if region.is_null() {
+            return Err(os_error());
+        }
+        region
+    } else {
+        std::ptr::null_mut()
+    };
+    // After a successful SetWindowRgn, Windows owns the region handle.
+    if unsafe { SetWindowRgn(raw, region, 1) } == 0 {
+        if !region.is_null() {
+            unsafe {
+                DeleteObject(region);
+            }
+            return Err(os_error());
+        }
+    }
+    Ok(())
+}
+
+pub fn current_mode(window: &WebviewWindow) -> Mode {
+    window
+        .state::<Desktop>()
+        .0
+        .lock()
+        .expect("window state")
+        .mode
+}
+
+pub fn change_mode(
+    window: &WebviewWindow,
+    mode: Mode,
+    anchor: Option<PhysicalPosition<i32>>,
+) -> Result<Mode, String> {
+    let current = bounds(window)?;
+    let current_scale = window.scale_factor().map_err(message)?;
+    let desktop = window.state::<Desktop>();
+    let (same_mode, saved_panel, pinned, bubble_size, scale_ratio) = {
+        let mut state = desktop.0.lock().map_err(message)?;
+        let same_mode = state.mode == mode;
+        if !same_mode && state.mode == Mode::Panel {
+            state.panel = Some((current, current_scale * state.webview_scale_ratio));
+        }
+        (
+            same_mode,
+            state.panel,
+            state.pinned,
+            state.bubble_size,
+            state.webview_scale_ratio,
+        )
+    };
+    if same_mode && anchor.is_none() {
+        window.show().map_err(message)?;
+        return Ok(mode);
+    }
+
+    let monitor = monitor_at(window, anchor.unwrap_or_else(|| current.centered()))?;
+    let scale = monitor.scale_factor() * scale_ratio;
+    let target = match mode {
+        Mode::Bubble => {
+            let size = px(bubble_size, scale);
+            let (x, y) = anchor.map_or((current.x + current.width - size, current.y), |point| {
+                (point.x - size / 2, point.y - size - px(10, scale))
+            });
+            Bounds {
+                x,
+                y,
+                width: size,
+                height: size,
+            }
+        }
+        Mode::Panel => {
+            let (width, height) = saved_panel.map_or(PANEL_DEFAULT, |(saved, old_scale)| {
+                (
+                    (f64::from(saved.width) / old_scale).round() as i32,
+                    (f64::from(saved.height) / old_scale).round() as i32,
+                )
+            });
+            let x = current.x + current.width - px(width, scale);
+            let y = current.y;
+            let mut target = Bounds {
+                x,
+                y,
+                width: px(width, scale),
+                height: px(height, scale),
+            };
+            if let Some((saved, _)) = saved_panel {
+                let area = monitor.work_area();
+                let center = saved.centered();
+                if (area.position.x..area.position.x + area.size.width as i32).contains(&center.x)
+                    && (area.position.y..area.position.y + area.size.height as i32)
+                        .contains(&center.y)
+                {
+                    target.x = saved.x;
+                    target.y = saved.y;
+                }
+            }
+            target
+        }
+    }
+    .fit(&monitor);
+
+    window.emit("window-mode-prepare", mode).map_err(message)?;
+    window
+        .set_min_size(None::<LogicalSize<f64>>)
+        .map_err(message)?;
+    set_bounds(window, target)?;
+    {
+        let mut state = desktop.0.lock().map_err(message)?;
+        state.mode = mode;
+        state.gesture = None;
+    }
+    window.set_resizable(mode == Mode::Panel).map_err(message)?;
+    if mode == Mode::Panel {
+        set_panel_minimum(window, &monitor, scale_ratio)?;
+    }
+    window
+        .set_always_on_top(mode == Mode::Bubble || pinned)
+        .map_err(message)?;
+    refresh_shape(window)?;
+    window.emit("window-mode-commit", mode).map_err(message)?;
+    window.show().map_err(message)?;
+    Ok(mode)
+}
+
+#[tauri::command]
+pub fn get_window_mode(window: WebviewWindow) -> Mode {
+    current_mode(&window)
+}
+
+#[tauri::command]
+pub fn set_window_mode(window: WebviewWindow, mode: Mode) -> Result<Mode, String> {
+    change_mode(&window, mode, None)
+}
+
+#[tauri::command]
+pub fn set_panel_pinned(window: WebviewWindow, enabled: bool) -> Result<bool, String> {
+    window
+        .set_always_on_top(current_mode(&window) == Mode::Bubble || enabled)
+        .map_err(message)?;
+    window.state::<Desktop>().0.lock().map_err(message)?.pinned = enabled;
+    Ok(enabled)
+}
+
+#[tauri::command]
+pub fn set_bubble_size(window: WebviewWindow, size: i32) -> Result<i32, String> {
+    let size = size.clamp(68, 116);
+    let desktop = window.state::<Desktop>();
+    let (resize, scale_ratio) = {
+        let mut state = desktop.0.lock().map_err(message)?;
+        let resize = state.mode == Mode::Bubble && size != state.bubble_size;
+        state.bubble_size = size;
+        (resize, state.webview_scale_ratio)
+    };
+    if resize {
+        let current = bounds(&window)?;
+        let monitor = monitor_at(&window, current.centered())?;
+        let size = px(size, monitor.scale_factor() * scale_ratio);
+        let target = Bounds {
+            x: current.x + (current.width - size) / 2,
+            y: current.y + (current.height - size) / 2,
+            width: size,
+            height: size,
+        }
+        .fit(&monitor);
+        set_bounds(&window, target)?;
+        refresh_shape(&window)?;
+    }
+    Ok(size)
+}
+
+#[tauri::command]
+pub fn pointer_gesture(
+    window: WebviewWindow,
+    phase: Phase,
+    edge: Option<Edge>,
+) -> Result<(), String> {
+    let desktop = window.state::<Desktop>();
+    match phase {
+        Phase::BeginResize | Phase::BeginMove => {
+            let mode = current_mode(&window);
+            if (matches!(phase, Phase::BeginResize) && mode != Mode::Panel)
+                || (matches!(phase, Phase::BeginMove) && mode != Mode::Bubble)
+            {
+                return Ok(());
+            }
+            let gesture = Gesture {
+                start: cursor()?,
+                bounds: bounds(&window)?,
+                edge,
+            };
+            desktop.0.lock().map_err(message)?.gesture = Some(gesture);
+        }
+        Phase::Update | Phase::End => {
+            let (gesture, bubble_size, scale_ratio) = {
+                let mut state = desktop.0.lock().map_err(message)?;
+                let gesture = state.gesture;
+                if matches!(phase, Phase::End) {
+                    state.gesture = None;
+                }
+                (gesture, state.bubble_size, state.webview_scale_ratio)
+            };
+            let Some(gesture) = gesture else {
+                return Ok(());
+            };
+            let position = cursor()?;
+            let dx = position.x - gesture.start.x;
+            let dy = position.y - gesture.start.y;
+            if matches!(phase, Phase::End) {
+                let current = bounds(&window)?;
+                let monitor = monitor_at(&window, current.centered())?;
+                if gesture.edge.is_none() && set_bounds(&window, current.fit(&monitor))? {
+                    refresh_shape(&window)?;
+                }
+                return Ok(());
+            }
+            let original = gesture.bounds;
+            let target = if let Some(edge) = gesture.edge {
+                let scale = window.scale_factor().map_err(message)? * scale_ratio;
+                resize(original, edge, dx, dy, scale)
+            } else {
+                let scale = monitor_at(&window, position)?.scale_factor() * scale_ratio;
+                let size = px(bubble_size, scale);
+                Bounds {
+                    x: original.x + dx,
+                    y: original.y + dy,
+                    width: size,
+                    height: size,
+                }
+            };
+            if set_bounds(&window, target)? && gesture.edge.is_none() {
+                refresh_shape(&window)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resize(original: Bounds, edge: Edge, dx: i32, dy: i32, scale: f64) -> Bounds {
+    let mut target = original;
+    let min_width = px(PANEL_MIN.0, scale);
+    let min_height = px(PANEL_MIN.1, scale);
+    if matches!(edge, Edge::W | Edge::Nw | Edge::Sw) {
+        target.width = (original.width - dx).max(min_width);
+        target.x = original.x + original.width - target.width;
+    } else if matches!(edge, Edge::E | Edge::Ne | Edge::Se) {
+        target.width = (original.width + dx).max(min_width);
+    }
+    if matches!(edge, Edge::N | Edge::Ne | Edge::Nw) {
+        target.height = (original.height - dy).max(min_height);
+        target.y = original.y + original.height - target.height;
+    } else if matches!(edge, Edge::S | Edge::Se | Edge::Sw) {
+        target.height = (original.height + dy).max(min_height);
+    }
+    target
+}

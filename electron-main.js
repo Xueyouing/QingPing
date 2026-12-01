@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, Notification, screen, dialog } = require("electron");
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, screen, dialog } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -442,14 +442,6 @@ function createTray() {
 
 ipcMain.handle("qingping:state:load", () => readStateFile());
 ipcMain.handle("qingping:state:save", (_event, state) => writeStateFile(state));
-ipcMain.handle("qingping:notify", (_event, payload) => {
-  if (!Notification.isSupported()) return false;
-  new Notification({
-    title: payload?.title || "青萍提醒",
-    body: payload?.body || ""
-  }).show();
-  return true;
-});
 ipcMain.handle("qingping:auto-start:set", (_event, enabled) => {
   app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
   return app.getLoginItemSettings().openAtLogin;

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "青萍",
+  "version": "../package.json",
+  "identifier": "com.qingping.desktop",
+  "build": {
+    "frontendDist": "../dist/tauri",
+    "beforeDevCommand": "node scripts/stage-tauri.cjs",
+    "beforeBuildCommand": "node scripts/stage-tauri.cjs"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main",
+      "title": "青萍",
+      "width": 520,
+      "height": 720,
+      "minWidth": 500,
+      "minHeight": 660,
+      "center": true,
+      "visible": false,
+      "transparent": true,
+      "decorations": false,
+      "shadow": false,
+      "skipTaskbar": true,
+      "maximizable": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["../assets/qingping-tray.ico", "../assets/qingping-tray.png"],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "languages": ["SimpChinese", "English"] }
+    }
+  }
+}

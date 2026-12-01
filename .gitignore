@@ -3,6 +3,8 @@ node_modules/
 *.tmp
 shot-*.png
 dist/
+src-tauri/target/
+src-tauri/gen/
 out/
 release/
 .cache/

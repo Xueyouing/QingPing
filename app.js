@@ -77,6 +77,10 @@ const els = {
   taskForm: $("#taskForm"),
   taskInput: $("#taskInput"),
   tagSelect: $("#tagSelect"),
+  tagSelectValue: $("#tagSelectValue"),
+  tagPicker: $("#tagPicker"),
+  tagOptions: $("#tagOptions"),
+  tagCustomOption: $("#tagCustomOption"),
   customTagInput: $("#customTagInput"),
   taskList: $("#taskList"),
   completedTodayList: $("#completedTodayList"),
@@ -147,7 +151,6 @@ const els = {
   panelOpacity: $("#panelOpacity"),
   showBubbleTimer: $("#showBubbleTimer"),
   autoStart: $("#autoStart"),
-  systemNotify: $("#systemNotify"),
   bubbleOpacity: $("#bubbleOpacity"),
   bubbleSize: $("#bubbleSize"),
   bubbleImageMode: $("#bubbleImageMode"),
@@ -170,7 +173,6 @@ let currentWindowMode = "panel";
 let windowSwitchTimer = 0;
 let bubblePointer = null;
 let bubbleMoved = false;
-let bubbleDragSurface = null;
 let lastBubbleClick = 0;
 let bubbleClickTimer = 0;
 let dragFrame = 0;
@@ -179,10 +181,12 @@ let resizeFrame = 0;
 let pendingResizePoint = null;
 let planScreen = "list";
 let activePlanId = "";
+let selectedTaskTag = "";
 let currentDayKey = todayKey();
 let dayRolloverTimer = 0;
 let restTimerId = 0;
 let restRemainingSeconds = 0;
+let restFinished = false;
 let restToastPointer = null;
 let restToastOffset = { x: 0, y: 0 };
 let audioContext = null;
@@ -190,6 +194,7 @@ let audioMaster = null;
 let audioReverb = null;
 let audioWet = null;
 let focusGuardTimer = 0;
+let imageSettingsRevision = 0;
 
 init();
 
@@ -220,7 +225,22 @@ function init() {
 
 function bindEvents() {
   els.taskForm.addEventListener("submit", addTask);
-  els.tagSelect.addEventListener("change", () => els.customTagInput.classList.toggle("is-hidden", els.tagSelect.value !== "__custom"));
+  els.tagSelect.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    if (!els.tagPicker.matches(":popover-open")) els.tagSelect.click();
+  });
+  els.tagPicker.addEventListener("toggle", (event) => {
+    if (event.newState !== "open") return;
+    const option = els.tagOptions.querySelector('[aria-pressed="true"]') || els.tagOptions.querySelector("button");
+    (option || els.tagCustomOption).focus();
+  });
+  els.tagPicker.addEventListener("keydown", navigateTagOptions);
+  els.tagCustomOption.addEventListener("click", () => {
+    els.tagPicker.hidePopover();
+    renderTagSelects("__custom");
+    els.customTagInput.focus();
+  });
   els.viewTabs.forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   els.modeButtons.forEach((button) => button.addEventListener("click", () => setTimerMode(button.dataset.mode)));
   els.timerText.addEventListener("click", startTimerEdit);
@@ -297,8 +317,8 @@ function bindEvents() {
   els.restToast.addEventListener("pointerdown", onRestToastPointerDown);
   els.restToast.addEventListener("pointermove", onRestToastPointerMove);
   els.restToast.addEventListener("pointerup", onRestToastPointerUp);
-  els.restToast.addEventListener("pointercancel", onRestToastPointerCancel);
-  [els.themeSelect, els.backgroundPreset, els.showBubbleTimer, els.autoStart, els.systemNotify, els.restTimerEnabled, els.restMinutes].forEach((input) => input.addEventListener("change", updateSettings));
+  els.restToast.addEventListener("pointercancel", onRestToastPointerUp);
+  [els.themeSelect, els.backgroundPreset, els.showBubbleTimer, els.autoStart, els.restTimerEnabled, els.restMinutes].forEach((input) => input.addEventListener("change", updateSettings));
   els.restSound.addEventListener("change", () => {
     updateSettings();
     void previewRestSound();
@@ -343,7 +363,6 @@ function loadState() {
       tags: DEFAULT_TAGS,
       autoStart: false,
       panelPinned: true,
-      systemNotify: true,
       bubbleOpacity: 70,
       bubbleSize: 84,
       bubbleImageMode: "watercolor",
@@ -415,6 +434,9 @@ async function hydrateDesktop() {
     }
   } catch (error) {
     console.warn("Failed to hydrate desktop state:", error);
+    showNotice("本地数据读取失败，请检查数据目录后重启。");
+  } finally {
+    await desktopBridge?.ready?.();
   }
 }
 
@@ -499,16 +521,17 @@ function renderTasks() {
   const todayTasks = getTodayOpenTasks(today);
   const completedToday = getTodayCompletedTasks();
   els.summaryOpen.textContent = String(todayTasks.length);
-  els.summaryFocus.textContent = formatFocus(getTodayFocusSeconds());
+  els.summaryFocus.textContent = formatFocus(getTodayFocusSeconds(today));
   els.summaryDone.textContent = String(completedToday.length);
   els.taskTotal.textContent = `${todayTasks.reduce((sum, task) => sum + task.minutes, 0)}m`;
   els.completedTodayMeta.textContent = `${completedToday.length}项`;
   els.taskList.innerHTML = "";
   els.completedTodayList.innerHTML = "";
-  els.taskSelect.innerHTML = "";
+  els.taskSelect.options.length = 0;
+  els.taskSelect.disabled = !todayTasks.length;
 
   if (!todayTasks.length) {
-    els.taskSelect.innerHTML = `<option value="">暂无今日任务</option>`;
+    els.taskSelect.add(new Option("暂无今日任务", ""));
   } else {
     todayTasks.forEach((task) => {
       const option = new Option(task.title, task.id, task.id === state.timer.taskId, task.id === state.timer.taskId);
@@ -522,14 +545,19 @@ function renderTasks() {
     todayTasks.forEach((task) => {
       const item = document.createElement("li");
       item.className = "task-item";
-      item.innerHTML = `<div class="task-main"><span class="task-title"></span><span class="task-meta"></span></div><select class="tag-mini"></select><div class="task-actions"><button class="task-icon timer-action" data-action="timer" type="button" title="开始计时">计时</button><button class="task-icon" data-action="done" type="button" title="完成">✓</button><button class="task-icon" data-action="delete" type="button" title="删除">×</button></div>`;
+      item.dataset.taskId = task.id;
+      item.innerHTML = `<div class="task-main"><span class="task-title"></span><span class="task-meta"></span></div><select class="tag-mini"><button type="button"><selectedcontent></selectedcontent></button></select><div class="task-actions"><button class="task-icon timer-action" data-action="timer" type="button" title="开始计时">计时</button><button class="task-icon" data-action="done" type="button" title="完成">✓</button><button class="task-icon task-delete" type="button">删除</button></div>`;
       item.querySelector(".task-title").textContent = task.title;
-      item.querySelector(".task-meta").textContent = `${task.minutes}m · 今日 ${formatFocus(getTaskDaySeconds(task, today))}`;
-      fillTagOptions(item.querySelector(".tag-mini"), task.tag);
-      item.querySelector(".tag-mini").addEventListener("change", (event) => updateTaskTag(task.id, event.target.value));
+      item.querySelector(".task-meta").textContent = formatOpenTaskMeta(task, today);
+      const tagSelect = item.querySelector(".tag-mini");
+      tagSelect.setAttribute("aria-label", `「${task.title}」的标签`);
+      fillTagOptions(tagSelect, task.tag);
+      tagSelect.addEventListener("change", (event) => updateTaskTag(task.id, event.target.value));
       item.querySelector('[data-action="timer"]').addEventListener("click", () => startTaskTimer(task.id));
       item.querySelector('[data-action="done"]').addEventListener("click", () => completeTaskById(task.id));
-      item.querySelector('[data-action="delete"]').addEventListener("click", () => deleteTask(task.id));
+      const remove = item.querySelector(".task-delete");
+      remove.setAttribute("aria-label", `删除任务「${task.title}」`);
+      remove.addEventListener("click", () => deleteTask(task.id));
       els.taskList.appendChild(item);
     });
   }
@@ -904,6 +932,7 @@ function renderMilestones(plan) {
 }
 
 function renderView() {
+  if (state.settings.activeView !== "today") els.tagPicker.hidePopover();
   els.viewTabs.forEach((button) => {
     const selected = button.dataset.view === state.settings.activeView;
     button.classList.toggle("is-active", selected);
@@ -921,7 +950,6 @@ function renderSettings() {
   els.panelOpacity.value = opacityToTransparency(state.settings.panelOpacity, PANEL_OPACITY_RANGE);
   els.showBubbleTimer.checked = Boolean(state.settings.showBubbleTimer);
   els.autoStart.checked = Boolean(state.settings.autoStart);
-  els.systemNotify.checked = Boolean(state.settings.systemNotify);
   els.bubbleOpacity.value = opacityToTransparency(state.settings.bubbleOpacity, BUBBLE_OPACITY_RANGE);
   els.bubbleSize.value = state.settings.bubbleSize;
   els.bubbleImageMode.value = state.settings.bubbleImageMode;
@@ -932,18 +960,81 @@ function renderSettings() {
 
 function renderBubble() {
   const task = getCurrentTask();
-  const showTime = state.timer.running && state.settings.showBubbleTimer;
-  els.bubble.classList.toggle("is-open", currentWindowMode === "panel");
-  els.bubble.classList.toggle("is-alert", state.timer.running && state.timer.mode === "countdown" && state.timer.seconds <= 60);
+  const resting = document.body.classList.contains("is-resting");
+  const showTime = !resting && state.timer.running && state.settings.showBubbleTimer;
+  const restTime = resting && restRemainingSeconds > 0 ? formatSeconds(restRemainingSeconds) : "";
+  const restLabel = restFinished ? "休息结束" : "专注完成";
+  els.bubble.classList.toggle("is-resting", resting);
+  els.bubble.classList.toggle("is-alert", showTime && state.timer.mode === "countdown" && state.timer.seconds <= 60);
   els.bubble.classList.toggle("is-timing", showTime);
-  els.bubbleText.textContent = showTime ? formatBubbleTime(state.timer.seconds) : "";
+  els.bubbleText.textContent = resting ? (restTime || restLabel) : showTime ? formatBubbleTime(state.timer.seconds) : "";
   els.bubbleRing.style.strokeDashoffset = String(BUBBLE_RING_LENGTH * (1 - clamp(getTimerProgress(), 0, 1)));
-  els.bubble.setAttribute("aria-label", task ? `${task.title} ${formatSeconds(state.timer.seconds)}` : "展开青萍");
+  const status = resting ? (restTime ? `休息剩余 ${restTime}` : restLabel) : showTime ? `${task?.title || "专注"} ${formatSeconds(state.timer.seconds)}` : "";
+  els.bubble.setAttribute("aria-label", status ? `${status}，展开青萍` : "展开青萍");
 }
 
-function renderTagSelects() {
-  fillTagOptions(els.tagSelect, els.tagSelect.value || state.settings.tags[0] || "计划", true);
-  els.customTagInput.classList.toggle("is-hidden", els.tagSelect.value !== "__custom");
+function renderTagSelects(selected = selectedTaskTag) {
+  const tags = state.settings.tags;
+  selectedTaskTag = selected === "__custom" || tags.includes(selected) ? selected : tags[0] || "";
+  const custom = selectedTaskTag === "__custom";
+  const label = custom ? "自定义" : selectedTaskTag || "未分类";
+  els.tagSelectValue.textContent = label;
+  els.tagSelect.setAttribute("aria-label", `任务标签：${label}`);
+  els.customTagInput.classList.toggle("is-hidden", !custom);
+
+  els.tagOptions.replaceChildren(...tags.map((tag) => {
+    const row = document.createElement("li");
+    row.className = "tag-option-row";
+    row.innerHTML = `<button class="tag-option" type="button"></button><button class="tag-remove" type="button">删除</button>`;
+    const [option, remove] = row.children;
+    option.textContent = tag;
+    option.setAttribute("aria-pressed", String(tag === selectedTaskTag));
+    option.addEventListener("click", () => {
+      els.tagPicker.hidePopover();
+      renderTagSelects(tag);
+      els.tagSelect.focus();
+    });
+    remove.setAttribute("aria-label", `删除标签「${tag}」`);
+    remove.addEventListener("click", () => deleteTag(tag));
+    return row;
+  }));
+}
+
+function navigateTagOptions(event) {
+  const options = [...els.tagOptions.querySelectorAll(".tag-option"), els.tagCustomOption];
+  const option = event.target.closest(".tag-option-row")?.firstElementChild || event.target;
+  const index = options.indexOf(option);
+  let next;
+  if (event.key === "ArrowDown") next = (index + 1) % options.length;
+  else if (event.key === "ArrowUp") next = (index + options.length - 1) % options.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = options.length - 1;
+  else return;
+  event.preventDefault();
+  options[next].focus();
+}
+
+function deleteTag(tag) {
+  const tags = state.settings.tags;
+  const index = tags.indexOf(tag);
+  if (index < 0) return;
+  tags.splice(index, 1);
+  if (DEFAULT_TAGS.includes(tag)) state.settings.removedDefaultTags.push(tag);
+  saveState();
+  renderTagSelects(selectedTaskTag === tag ? tags[index] || tags[index - 1] : selectedTaskTag);
+  renderTasks();
+  const row = els.tagOptions.children[Math.min(index, tags.length - 1)];
+  (row?.querySelector(".tag-remove") || els.tagCustomOption).focus();
+  showNotice("已移除标签，已有任务保留原标签。", () => {
+    const currentTags = state.settings.tags;
+    if (!currentTags.includes(tag)) currentTags.splice(index, 0, tag);
+    state.settings.removedDefaultTags = state.settings.removedDefaultTags.filter((removed) => removed !== tag);
+    saveState();
+    renderTagSelects();
+    renderTasks();
+    showNotice("已恢复标签。");
+    els.tagSelect.focus();
+  });
 }
 
 function renderSegmentQueue() {
@@ -973,13 +1064,12 @@ function applyWindowMode(mode, switching = false) {
   document.body.classList.toggle("is-panel", currentWindowMode === "panel");
   document.body.classList.toggle("is-bubble", currentWindowMode === "bubble");
   els.panel.classList.toggle("is-open", currentWindowMode === "panel");
-  els.bubble.classList.toggle("is-open", currentWindowMode === "panel");
   if (currentWindowMode === "bubble") {
+    els.tagPicker.hidePopover();
     els.settingsPanel.hidden = true;
     document.body.classList.remove("is-focus-guard");
   }
   renderBubble();
-  if (!els.restToast.hidden) renderRestCountdown();
 }
 
 function prepareWindowMode(mode) {
@@ -1003,8 +1093,14 @@ async function setAppWindowMode(mode) {
     return;
   }
   prepareWindowMode(mode);
-  await desktopBridge?.setWindowMode?.(mode);
-  if (!desktopBridge?.setWindowMode) commitWindowMode(mode);
+  try {
+    await desktopBridge?.setWindowMode?.(mode);
+    if (!desktopBridge?.setWindowMode) commitWindowMode(mode);
+  } catch (error) {
+    console.warn("Failed to switch Qingping window mode:", error);
+    const actualMode = await desktopBridge?.getWindowMode?.().catch(() => null);
+    commitWindowMode(actualMode || (mode === "panel" ? "bubble" : "panel"));
+  }
 }
 
 function armFocusGuard() {
@@ -1066,7 +1162,7 @@ function addTask(event) {
 }
 
 function getSelectedTag() {
-  if (els.tagSelect.value !== "__custom") return els.tagSelect.value || "计划";
+  if (selectedTaskTag !== "__custom") return selectedTaskTag;
   const tag = els.customTagInput.value.trim() || "自定义";
   addKnownTag(tag);
   return tag;
@@ -1135,6 +1231,7 @@ function toggleTimer() {
 function startTimer() {
   const task = getCurrentTask();
   if (!task || state.timer.running) return;
+  if (document.body.classList.contains("is-resting")) hideRestToast();
   primeAudioContext();
   if (timerId) window.clearInterval(timerId);
   if (state.timer.mode === "countdown" && state.timer.seconds <= 0) {
@@ -1165,7 +1262,8 @@ function tickTimer() {
     pauseTimer();
     return;
   }
-  addTaskFocusSecond(task, todayKey(), 1);
+  const today = todayKey();
+  addTaskFocusSecond(task, today, 1);
   task.actualSeconds = (task.actualSeconds || 0) + 1;
   if (state.timer.mode === "countup") {
     state.timer.seconds += 1;
@@ -1182,13 +1280,15 @@ function tickTimer() {
         state.timer.running = false;
         stopTimer();
         showRestToast();
-        maybeNotify(`${task.title} 的一段倒计时已完成`);
+        void setAppWindowMode("bubble");
       }
     }
   }
   saveState();
   renderFocus();
-  renderTasks();
+  els.summaryFocus.textContent = formatFocus(getTodayFocusSeconds(today));
+  const row = Array.from(els.taskList.children).find((item) => item.dataset.taskId === task.id);
+  if (row) row.querySelector(".task-meta").textContent = formatOpenTaskMeta(task, today);
   renderBubble();
   if (state.settings.activeView === "knowledge") renderReflection();
 }
@@ -1277,14 +1377,34 @@ function completeTaskById(taskId, message = "任务已完成，已记录在今�
 }
 
 function deleteTask(taskId) {
-  state.tasks = state.tasks.filter((task) => task.id !== taskId);
+  const list = els.taskList;
+  const index = state.tasks.findIndex((task) => task.id === taskId);
+  if (index < 0) return;
+  const rowIndex = Array.from(list.children).findIndex((item) => item.contains(document.activeElement));
+  const [task] = state.tasks.splice(index, 1);
   if (state.timer.taskId === taskId) {
     stopTimer();
     state.timer.running = false;
+    state.timer.queue = [];
+    state.timer.totalSeconds = DEFAULT_FOCUS_SECONDS;
+    state.timer.seconds = state.timer.mode === "countup" ? 0 : state.timer.totalSeconds;
     selectFallbackTask();
   }
   saveState();
+  showNotice("已删除任务。", () => {
+    state.tasks.splice(index, 0, task);
+    selectFallbackTask();
+    saveState();
+    showNotice("已撤销删除。");
+    render();
+    const restored = Array.from(list.children).find((item) => item.dataset.taskId === taskId);
+    (restored?.querySelector(".task-delete") || els.taskInput).focus();
+  });
   render();
+  if (rowIndex >= 0) {
+    const nextRow = list.children[Math.min(rowIndex, list.children.length - 1)];
+    (nextRow?.querySelector(".task-delete") || els.taskInput).focus();
+  }
 }
 
 function updateTaskTag(taskId, value) {
@@ -1578,7 +1698,6 @@ function updateSettings() {
   state.settings.backgroundMode = els.backgroundPreset.value === "image" ? (state.settings.backgroundImagePath ? "image" : "preset") : "preset";
   state.settings.showBubbleTimer = els.showBubbleTimer.checked;
   state.settings.autoStart = els.autoStart.checked;
-  state.settings.systemNotify = els.systemNotify.checked;
   state.settings.bubbleOpacity = transparencyToOpacity(els.bubbleOpacity.value, BUBBLE_OPACITY_RANGE);
   state.settings.bubbleSize = clamp(Number(els.bubbleSize.value || 84), BUBBLE_SIZE_RANGE.min, BUBBLE_SIZE_RANGE.max);
   state.settings.bubbleImageMode = BUBBLE_IMAGE_MODES.includes(els.bubbleImageMode.value) ? els.bubbleImageMode.value : "watercolor";
@@ -1598,7 +1717,7 @@ function applySettings() {
   const alpha = clamp(state.settings.bubbleOpacity, BUBBLE_OPACITY_RANGE.min, BUBBLE_OPACITY_RANGE.max) / 100;
   const panelAlpha = clamp(state.settings.panelOpacity, PANEL_OPACITY_RANGE.min, PANEL_OPACITY_RANGE.max) / 100;
   const bubbleSize = clamp(Number(state.settings.bubbleSize || 84), BUBBLE_SIZE_RANGE.min, BUBBLE_SIZE_RANGE.max);
-  const bubbleImagePath = state.settings.bubbleImageMode === "image" && state.settings.bubbleImagePath ? cssUrl(state.settings.bubbleImagePath) : "";
+  const bubbleImagePath = state.settings.bubbleImageMode === "image" ? state.settings.bubbleImagePath : "";
   document.documentElement.style.setProperty("--green", theme.green);
   document.documentElement.style.setProperty("--green-dark", theme.greenDark);
   document.documentElement.style.setProperty("--green-soft", theme.greenSoft);
@@ -1608,12 +1727,9 @@ function applySettings() {
   document.documentElement.style.setProperty("--bubble-alpha", String(alpha));
   document.documentElement.style.setProperty("--bubble-hover-alpha", String(clamp(alpha + 0.08, 0.45, 0.98)));
   document.documentElement.style.setProperty("--bubble-border-alpha", String(clamp(alpha * 0.9, 0.32, 0.86)));
-  document.documentElement.style.setProperty("--bubble-shadow-alpha", String(clamp(alpha * 0.24, 0.08, 0.24)));
   document.documentElement.style.setProperty("--bubble-content-alpha", String(clamp(alpha + 0.12, 0.52, 1)));
   document.documentElement.style.setProperty("--bubble-size", `${bubbleSize}px`);
   document.documentElement.style.setProperty("--bubble-icon-size", `${Math.round(bubbleSize * 0.74)}px`);
-  document.documentElement.style.setProperty("--bubble-ring-size", `${Math.max(0, bubbleSize - 4)}px`);
-  document.documentElement.style.setProperty("--bubble-icon-image", bubbleImagePath ? `url("${bubbleImagePath}")` : "url(\"assets/qingping-bubble-icon.png\")");
   document.documentElement.style.setProperty("--panel-alpha", String(panelAlpha));
   document.documentElement.style.setProperty("--panel-card-alpha", String(clamp(panelAlpha - 0.2, 0.38, 0.9)));
   document.documentElement.style.setProperty("--panel-bg-strong", String(clamp(panelAlpha - 0.1, 0.42, 0.96)));
@@ -1623,26 +1739,37 @@ function applySettings() {
   document.documentElement.style.setProperty("--panel-shadow-alpha", String(clamp((1 - panelAlpha) * 0.42, 0.02, 0.14)));
   document.body.dataset.theme = state.settings.theme;
   document.body.dataset.bubbleImage = state.settings.bubbleImageMode || "watercolor";
-  const imagePath = state.settings.backgroundMode === "image" && state.settings.backgroundImagePath ? cssUrl(state.settings.backgroundImagePath) : "";
-  document.documentElement.style.setProperty("--custom-bg-image", imagePath ? `url("${imagePath}")` : "none");
-  const preset = BACKGROUNDS[state.settings.backgroundPreset] || BACKGROUNDS.dew;
-  document.documentElement.style.setProperty("--panel-bg", imagePath ? `linear-gradient(rgba(255,255,255,${clamp(panelAlpha - 0.28, 0.32, 0.7)}), rgba(255,255,255,${clamp(panelAlpha - 0.18, 0.42, 0.8)})), url("${imagePath}") center/cover` : preset.wash);
+  const backgroundPath = state.settings.backgroundMode === "image" ? state.settings.backgroundImagePath : "";
+  applyCustomImages(backgroundPath, bubbleImagePath, panelAlpha);
   desktopBridge?.setBubbleSize?.(bubbleSize).catch(() => {});
 }
 
-function maybeNotify(body) {
-  if (!state.settings.systemNotify) return;
-  if (desktopBridge?.notify) desktopBridge.notify({ title: "青萍", body });
-  else if ("Notification" in window && Notification.permission === "granted") new Notification("青萍", { body });
+async function applyCustomImages(backgroundPath, bubblePath, panelAlpha) {
+  const revision = ++imageSettingsRevision;
+  const resolveImage = async (path) => path ? desktopBridge?.imageUrl?.(path) ?? cssUrl(path) : "";
+  const [background, bubble] = await Promise.all([
+    resolveImage(backgroundPath).catch(() => ""),
+    resolveImage(bubblePath).catch(() => "")
+  ]);
+  if (revision !== imageSettingsRevision) return;
+  const style = document.documentElement.style;
+  const preset = BACKGROUNDS[state.settings.backgroundPreset] || BACKGROUNDS.dew;
+  style.setProperty("--bubble-icon-image", bubble ? `url("${bubble}")` : 'url("assets/qingping-bubble-icon.png")');
+  style.setProperty("--custom-bg-image", background ? `url("${background}")` : "none");
+  style.setProperty("--panel-bg", background ? `linear-gradient(rgba(255,255,255,${clamp(panelAlpha - 0.28, 0.32, 0.7)}), rgba(255,255,255,${clamp(panelAlpha - 0.18, 0.42, 0.8)})), url("${background}") center/cover` : preset.wash);
 }
 
-function showNotice(message) {
-  els.notice.textContent = message;
+function showNotice(message, undo) {
+  const undoButton = $("#noticeUndo");
+  $("#noticeText").textContent = message;
+  undoButton.hidden = !undo;
+  undoButton.onclick = undo || null;
   els.notice.hidden = false;
   window.clearTimeout(showNotice.timer);
   showNotice.timer = window.setTimeout(() => {
     els.notice.hidden = true;
-  }, 3200);
+    undoButton.onclick = null;
+  }, undo ? 10000 : 3200);
 }
 
 function showRestToast() {
@@ -1655,18 +1782,20 @@ function showRestToast() {
   window.clearTimeout(showRestToast.timer);
   window.clearTimeout(hideRestToast.timer);
   stopRestTimer();
+  restFinished = false;
   restRemainingSeconds = state.settings.restTimerEnabled ? clamp(Number(state.settings.restMinutes || 5), 1, 60) * 60 : 0;
   els.restMessage.textContent = "起身喝口水，看一眼远处，再把心轻轻放回来。";
   renderRestCountdown();
   if (restRemainingSeconds > 0) {
     restTimerId = window.setInterval(() => {
       restRemainingSeconds = Math.max(0, restRemainingSeconds - 1);
-      renderRestCountdown();
-      if (restRemainingSeconds <= 0) {
+      if (restRemainingSeconds === 0) {
         stopRestTimer();
+        restFinished = true;
         els.restMessage.textContent = "休息好了，等风停一停，再继续向前。";
         showRestToast.timer = window.setTimeout(hideRestToast, 5200);
       }
+      renderRestCountdown();
     }, 1000);
   } else {
     showRestToast.timer = window.setTimeout(hideRestToast, 6500);
@@ -1676,6 +1805,7 @@ function showRestToast() {
 function hideRestToast() {
   stopRestTimer();
   document.body.classList.remove("is-resting");
+  renderBubble();
   els.restToast.classList.add("is-leaving");
   window.clearTimeout(showRestToast.timer);
   window.clearTimeout(hideRestToast.timer);
@@ -1691,13 +1821,9 @@ function stopRestTimer() {
 }
 
 function renderRestCountdown() {
-  if (!state.settings.restTimerEnabled || restRemainingSeconds <= 0) {
-    els.restCountdown.hidden = true;
-    els.restCountdown.textContent = "";
-    return;
-  }
-  els.restCountdown.hidden = false;
-  els.restCountdown.textContent = currentWindowMode === "bubble" ? formatSeconds(restRemainingSeconds) : `休息 ${formatSeconds(restRemainingSeconds)}`;
+  els.restCountdown.hidden = restRemainingSeconds === 0;
+  els.restCountdown.textContent = restRemainingSeconds > 0 ? `休息 ${formatSeconds(restRemainingSeconds)}` : "";
+  renderBubble();
 }
 
 function primeAudioContext() {
@@ -1870,30 +1996,20 @@ function playPadNote(frequency, startAt, duration, volume) {
 }
 
 function onBubblePointerDown(event) {
-  startBubbleDrag(event, els.bubble);
-}
-
-function onRestToastPointerDown(event) {
-  if (event.target.closest("button")) return;
-  event.preventDefault();
-  if (currentWindowMode === "bubble") {
-    startBubbleDrag(event, els.restToast);
-    return;
-  }
-  startRestToastDrag(event);
-}
-
-function startBubbleDrag(event, surface) {
   if (event.button !== 0 || !event.isPrimary) return;
   const point = readPointerScreenPoint(event);
   if (!point) return;
   bubblePointer = { id: event.pointerId, startX: point.x, startY: point.y };
-  bubbleDragSurface = surface;
   bubbleMoved = false;
-  surface.setPointerCapture(event.pointerId);
+  els.bubble.setPointerCapture(event.pointerId);
   els.bubble.classList.add("is-dragging");
-  if (surface === els.restToast) els.restToast.classList.add("is-dragging");
   desktopBridge?.beginWindowDrag?.(point.x, point.y);
+}
+
+function onRestToastPointerDown(event) {
+  if (event.button !== 0 || !event.isPrimary || event.target.closest("button")) return;
+  event.preventDefault();
+  startRestToastDrag(event);
 }
 
 function onBubblePointerMove(event) {
@@ -1914,75 +2030,49 @@ function onBubblePointerMove(event) {
 }
 
 function onRestToastPointerMove(event) {
-  if (restToastPointer && event.pointerId === restToastPointer.id) {
-    const dx = event.clientX - restToastPointer.startX;
-    const dy = event.clientY - restToastPointer.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 3) restToastPointer.moved = true;
-    const limits = getRestToastDragLimits();
-    restToastOffset = {
-      x: clamp(restToastPointer.originX + dx, limits.minX, limits.maxX),
-      y: clamp(restToastPointer.originY + dy, limits.minY, limits.maxY)
-    };
-    applyRestToastOffset();
-    return;
-  }
-  onBubblePointerMove(event);
+  if (!restToastPointer || event.pointerId !== restToastPointer.id) return;
+  const dx = event.clientX - restToastPointer.startX;
+  const dy = event.clientY - restToastPointer.startY;
+  const limits = getRestToastDragLimits();
+  restToastOffset = {
+    x: clamp(restToastPointer.originX + dx, limits.minX, limits.maxX),
+    y: clamp(restToastPointer.originY + dy, limits.minY, limits.maxY)
+  };
+  applyRestToastOffset();
 }
 
 function onBubblePointerUp(event) {
   if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
-  releaseBubblePointer(event);
-  finishBubbleDrag();
-  if (!bubbleMoved) {
-    const now = Date.now();
-    if (now - lastBubbleClick < 320) {
-      window.clearTimeout(bubbleClickTimer);
-      toggleTimer();
-    } else {
-      bubbleClickTimer = window.setTimeout(togglePanel, 320);
-    }
-    lastBubbleClick = now;
-  }
-  bubblePointer = null;
-  bubbleDragSurface = null;
-}
-
-function onRestToastPointerUp(event) {
-  if (restToastPointer && event.pointerId === restToastPointer.id) {
-    releaseRestToastPointer(event);
-    finishRestToastDrag();
-    restToastPointer = null;
+  onBubblePointerCancel(event);
+  if (bubbleMoved) return;
+  if (document.body.classList.contains("is-resting")) {
+    window.clearTimeout(bubbleClickTimer);
+    lastBubbleClick = 0;
+    void setAppWindowMode("panel");
     return;
   }
-  if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
-  const shouldOpen = !bubbleMoved;
-  releaseBubblePointer(event);
-  finishBubbleDrag();
-  bubblePointer = null;
-  bubbleDragSurface = null;
-  if (shouldOpen) {
-    setAppWindowMode("panel");
+  const now = Date.now();
+  if (now - lastBubbleClick < 320) {
+    window.clearTimeout(bubbleClickTimer);
+    toggleTimer();
+  } else {
+    bubbleClickTimer = window.setTimeout(togglePanel, 320);
   }
+  lastBubbleClick = now;
 }
 
 function onBubblePointerCancel(event) {
-  if (bubblePointer) releaseBubblePointer(event);
+  if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
+  if (els.bubble.hasPointerCapture(event.pointerId)) els.bubble.releasePointerCapture(event.pointerId);
   finishBubbleDrag();
   bubblePointer = null;
-  bubbleDragSurface = null;
 }
 
-function onRestToastPointerCancel(event) {
-  if (restToastPointer && event.pointerId === restToastPointer.id) {
-    releaseRestToastPointer(event);
-    finishRestToastDrag();
-    restToastPointer = null;
-    return;
-  }
-  if (bubblePointer) releaseBubblePointer(event);
-  finishBubbleDrag();
-  bubblePointer = null;
-  bubbleDragSurface = null;
+function onRestToastPointerUp(event) {
+  if (!restToastPointer || event.pointerId !== restToastPointer.id) return;
+  if (els.restToast.hasPointerCapture(event.pointerId)) els.restToast.releasePointerCapture(event.pointerId);
+  els.restToast.classList.remove("is-dragging");
+  restToastPointer = null;
 }
 
 function startRestToastDrag(event) {
@@ -1991,19 +2081,10 @@ function startRestToastDrag(event) {
     startX: event.clientX,
     startY: event.clientY,
     originX: restToastOffset.x,
-    originY: restToastOffset.y,
-    moved: false
+    originY: restToastOffset.y
   };
   els.restToast.setPointerCapture(event.pointerId);
   els.restToast.classList.add("is-dragging");
-}
-
-function releaseRestToastPointer(event) {
-  if (els.restToast.hasPointerCapture?.(event.pointerId)) els.restToast.releasePointerCapture(event.pointerId);
-}
-
-function finishRestToastDrag() {
-  els.restToast.classList.remove("is-dragging");
 }
 
 function getRestToastDragLimits() {
@@ -2028,14 +2109,8 @@ function applyRestToastOffset() {
   els.restToast.style.setProperty("--rest-toast-y", `${restToastOffset.y}px`);
 }
 
-function releaseBubblePointer(event) {
-  const surface = bubbleDragSurface || els.bubble;
-  if (surface.hasPointerCapture?.(event.pointerId)) surface.releasePointerCapture(event.pointerId);
-}
-
 function finishBubbleDrag() {
   els.bubble.classList.remove("is-dragging");
-  els.restToast.classList.remove("is-dragging");
   if (dragFrame) window.cancelAnimationFrame(dragFrame);
   dragFrame = 0;
   if (pendingDragPoint && desktopBridge?.dragWindowTo) desktopBridge.dragWindowTo(pendingDragPoint.x, pendingDragPoint.y);
@@ -2107,8 +2182,7 @@ function getTodayCompletedTasks() {
   return state.history.filter((task) => getLocalDayKey(task.completedAt) === key);
 }
 
-function getTodayFocusSeconds() {
-  const key = todayKey();
+function getTodayFocusSeconds(key = todayKey()) {
   const taskSeconds = state.tasks.reduce((sum, task) => sum + getTaskDaySeconds(task, key), 0);
   const historySeconds = state.history.reduce((sum, task) => sum + getTaskDaySeconds(task, key), 0);
   return taskSeconds + historySeconds;
@@ -2285,11 +2359,16 @@ function migrateSettings(settings = {}) {
   const reviewChartMode = settings.reviewChartMode === "bars" ? "ripple" : (REVIEW_CHART_MODES.includes(settings.reviewChartMode) ? settings.reviewChartMode : "ring");
   const bubbleImageMode = BUBBLE_IMAGE_MODES.includes(settings.bubbleImageMode) ? settings.bubbleImageMode : "watercolor";
   const bubbleImagePath = settings.bubbleImagePath || "";
+  const savedTags = Array.isArray(settings.tags) ? settings.tags : [];
+  const removedDefaultTags = DEFAULT_TAGS.filter((tag) =>
+    Array.isArray(settings.removedDefaultTags) && settings.removedDefaultTags.includes(tag) && !savedTags.includes(tag));
   return {
     ...settings,
     activeView: ["today", "focus", "knowledge", "plan"].includes(activeView) ? activeView : "today",
     theme: THEMES[theme] ? theme : "green",
-    tags: Array.from(new Set([...(Array.isArray(settings.tags) ? settings.tags : []), ...DEFAULT_TAGS].filter(Boolean))),
+    tags: [...new Set([...savedTags, ...DEFAULT_TAGS.filter((tag) => !removedDefaultTags.includes(tag))])]
+      .filter((tag) => typeof tag === "string" && tag && tag !== "__custom"),
+    removedDefaultTags,
     panelPinned: settings.panelPinned !== false,
     showBubbleTimer: settings.showBubbleTimer !== false,
     soundPreset: REST_SOUND_PRESETS.includes(settings.soundPreset) ? settings.soundPreset : "chime",
@@ -2318,15 +2397,17 @@ function transparencyToOpacity(value, range) {
 
 function addKnownTag(tag) {
   const clean = String(tag || "").trim();
-  if (!clean || state.settings.tags.includes(clean)) return;
+  if (!clean || clean === "__custom" || state.settings.tags.includes(clean)) return;
+  state.settings.removedDefaultTags = state.settings.removedDefaultTags.filter((removed) => removed !== clean);
   state.settings.tags.unshift(clean);
   state.settings.tags = state.settings.tags.slice(0, 12);
 }
 
-function fillTagOptions(select, selected = "", includeCustom = false) {
-  select.innerHTML = "";
-  state.settings.tags.forEach((tag) => select.appendChild(new Option(tag, tag, tag === selected, tag === selected)));
-  if (includeCustom || selected === "__custom") select.appendChild(new Option("自定义", "__custom", selected === "__custom", selected === "__custom"));
+function fillTagOptions(select, selected = "") {
+  select.options.length = 0;
+  const tags = new Set(state.settings.tags);
+  tags.add(selected);
+  tags.forEach((tag) => select.appendChild(new Option(tag || "未分类", tag, tag === selected, tag === selected)));
 }
 
 function parseTimeInput(value) {
@@ -2355,6 +2436,10 @@ function formatBubbleTime(total) {
 function formatFocus(seconds) {
   const minutes = Math.round((seconds || 0) / 60);
   return minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60 ? `${minutes % 60}m` : ""}` : `${minutes}m`;
+}
+
+function formatOpenTaskMeta(task, day) {
+  return `${task.minutes}m · 今日 ${formatFocus(getTaskDaySeconds(task, day))}`;
 }
 
 function formatCompletedMeta(task, day = todayKey()) {

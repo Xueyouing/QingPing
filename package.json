@@ -1,6 +1,6 @@
 {
   "name": "qingping-desktop-assistant",
-  "version": "1.0.0",
+  "version": "1.1.6",
   "private": true,
   "description": "青萍桌面助手：清新简约的任务、专注、回顾与计划伴侣。",
   "author": "QingPing contributors",
@@ -12,14 +12,15 @@
   },
   "main": "electron-main.js",
   "scripts": {
-    "start": "electron .",
-    "check": "node --check app.js && node --check electron-main.js && node --check preload.js",
-    "dist:win": "electron-builder --win nsis --publish never",
+    "start": "node scripts/start-desktop.cjs",
+    "check": "node --check app.js && node --check electron-main.js && node --check preload.js && node --check tauri-bridge.js && node --check scripts/stage-tauri.cjs && node --check scripts/start-desktop.cjs",
+    "dist:win": "tauri build --target x86_64-pc-windows-msvc --bundles nsis -- --locked",
     "dist:mac": "electron-builder --mac dmg --universal --publish never",
     "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
-    "pack:win": "electron-builder --win dir"
+    "start:electron": "electron ."
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "electron": "^42.4.0",
     "electron-builder": "^26.15.3"
   },
@@ -37,6 +38,7 @@
     },
     "files": [
       "app.js",
+      "tauri-bridge.js",
       "electron-main.js",
       "preload.js",
       "index.html",
@@ -44,18 +46,6 @@
       "assets/**/*",
       "package.json"
     ],
-    "win": {
-      "icon": "assets/qingping-bubble-icon.png",
-      "artifactName": "QingPing-V${version}-Windows-${arch}-Setup.${ext}",
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ]
-    },
     "mac": {
       "icon": "assets/qingping-lily-clock.png",
       "category": "public.app-category.productivity",
@@ -82,14 +72,6 @@
           ]
         }
       ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "青萍",
-      "artifactName": "QingPing-V${version}-Windows-${arch}-Setup.${ext}"
     }
   }
 }

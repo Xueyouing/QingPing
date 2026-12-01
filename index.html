@@ -20,9 +20,9 @@
     <main class="desktop" aria-label="青萍桌面助手">
       <aside class="panel" id="panel" aria-label="青萍主面板">
         <div class="panel-bg" aria-hidden="true"></div>
-        <header class="panel-header">
-          <div class="brand-title">
-            <h2><img class="title-brand-icon" src="assets/qingping-tray.png" alt="" aria-hidden="true">青萍</h2>
+        <header class="panel-header" data-tauri-drag-region>
+          <div class="brand-title" data-tauri-drag-region>
+            <h2 data-tauri-drag-region><img class="title-brand-icon" src="assets/qingping-tray.png" alt="" aria-hidden="true">青萍</h2>
           </div>
           <div class="window-actions">
             <button class="icon-button" id="pinButton" type="button" aria-label="面板置顶" aria-pressed="true" title="取消面板置顶">
@@ -37,7 +37,7 @@
           </div>
         </header>
 
-        <div class="notice" id="notice" hidden></div>
+        <div class="notice" id="notice" hidden><span id="noticeText" role="status"></span><button id="noticeUndo" type="button" hidden>撤销</button></div>
 
         <nav class="view-nav" aria-label="界面切换">
           <button class="view-tab is-active" data-view="today" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 10h16m-12 5 2 2 4-4"/></svg>今日</button>
@@ -54,7 +54,11 @@
           </div>
           <form class="task-form" id="taskForm">
             <input id="taskInput" type="text" placeholder="任务概述" autocomplete="off">
-            <select id="tagSelect" aria-label="任务标签"></select>
+            <button id="tagSelect" class="tag-trigger" type="button" popovertarget="tagPicker" aria-label="任务标签"><span id="tagSelectValue">未分类</span></button>
+            <div id="tagPicker" class="tag-picker" popover="auto" role="group" aria-label="任务标签选项">
+              <ul id="tagOptions" class="tag-options"></ul>
+              <button id="tagCustomOption" class="tag-option tag-add" type="button"><span aria-hidden="true">＋</span> 自定义</button>
+            </div>
             <input id="customTagInput" class="is-hidden" type="text" placeholder="自定义标签" autocomplete="off">
             <button class="primary-button" type="submit">添加</button>
           </form>
@@ -87,7 +91,7 @@
               <button class="ghost-button" id="resetTimer" type="button">重置</button>
             </div>
           </article>
-          <label class="select-field"><span>当前任务</span><select id="taskSelect"></select></label>
+          <label class="select-field"><span>当前任务</span><select id="taskSelect"><button type="button"><selectedcontent></selectedcontent></button></select></label>
           <div class="countdown-builder" id="countdownBuilder">
             <span>倒计时段</span>
             <input id="countdownMinutes" type="number" min="1" max="240" step="1" value="45" aria-label="倒计时分钟">
@@ -177,7 +181,7 @@
               <div class="plan-editor" id="planFields" hidden>
                 <label>计划名称<textarea id="planDetailTitle" rows="1"></textarea></label>
                 <label>计划内容<textarea id="planDetailGoal" rows="2"></textarea></label>
-                <label>状态<select id="planDetailStatus"><option value="active">推进中</option><option value="next">下一步</option><option value="blocked">受阻</option><option value="done">完成</option></select></label>
+                <label>状态<select id="planDetailStatus"><button type="button"><selectedcontent></selectedcontent></button><option value="active">推进中</option><option value="next">下一步</option><option value="blocked">受阻</option><option value="done">完成</option></select></label>
                 <div class="date-fields">
                   <label>开始日期<input id="planStartDate" type="date"></label>
                   <label>截止日期<input id="planDueDate" type="date"></label>
@@ -251,18 +255,17 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </header>
-        <label class="settings-row"><span>主题配色</span><select id="themeSelect"><option value="green">青萍绿</option><option value="blue">晨雾蓝</option><option value="violet">薄藤紫</option></select></label>
-        <label class="settings-row"><span>背景</span><select id="backgroundPreset"><option value="dew">清露白</option><option value="violet">薄藤紫</option><option value="mist">晨雾蓝</option><option value="bamboo">竹影绿</option><option value="image">本地图片</option></select></label>
+        <label class="settings-row"><span>主题配色</span><select id="themeSelect"><button type="button"><selectedcontent></selectedcontent></button><option value="green">青萍绿</option><option value="blue">晨雾蓝</option><option value="violet">薄藤紫</option></select></label>
+        <label class="settings-row"><span>背景</span><select id="backgroundPreset"><button type="button"><selectedcontent></selectedcontent></button><option value="dew">清露白</option><option value="violet">薄藤紫</option><option value="mist">晨雾蓝</option><option value="bamboo">竹影绿</option><option value="image">本地图片</option></select></label>
         <button class="secondary-button wide-button" id="chooseBackground" type="button">选择背景图片</button>
         <label class="settings-row"><span>面板透明度</span><input id="panelOpacity" type="range" min="2" max="65" value="8"></label>
         <label class="settings-row"><span>气泡显示计时</span><input id="showBubbleTimer" type="checkbox" checked></label>
         <label class="settings-row"><span>开机自启</span><input id="autoStart" type="checkbox"></label>
-        <label class="settings-row"><span>系统通知</span><input id="systemNotify" type="checkbox" checked></label>
         <label class="settings-row"><span>气泡透明度</span><input id="bubbleOpacity" type="range" min="5" max="75" value="30"></label>
         <label class="settings-row"><span>气泡尺寸</span><input id="bubbleSize" type="range" min="68" max="116" step="4" value="84"></label>
-        <label class="settings-row"><span>气泡图片</span><select id="bubbleImageMode"><option value="watercolor">水彩青萍</option><option value="line">线稿青萍</option><option value="image">本地图片</option></select></label>
+        <label class="settings-row"><span>气泡图片</span><select id="bubbleImageMode"><button type="button"><selectedcontent></selectedcontent></button><option value="watercolor">水彩青萍</option><option value="line">线稿青萍</option><option value="image">本地图片</option></select></label>
         <button class="secondary-button wide-button" id="chooseBubbleImage" type="button">选择气泡图片</button>
-        <div class="settings-row"><span>结束音效</span><div class="sound-picker"><select id="restSound"><option value="chime">竹铃</option><option value="dew">清泉</option><option value="wind">晚风</option><option value="none">静音</option></select><button class="sound-preview-button" id="restSoundPreview" type="button" title="试听结束音效">试听</button></div></div>
+        <div class="settings-row"><label for="restSound">结束音效</label><div class="sound-picker"><select id="restSound"><button type="button"><selectedcontent></selectedcontent></button><option value="chime">竹铃</option><option value="dew">清泉</option><option value="wind">晚风</option><option value="none">静音</option></select><button class="sound-preview-button" id="restSoundPreview" type="button" title="试听结束音效">试听</button></div></div>
         <label class="settings-row"><span>休息计时</span><input id="restTimerEnabled" type="checkbox" checked></label>
         <label class="settings-row"><span>休息分钟</span><input id="restMinutes" type="number" min="1" max="60" step="1" value="5"></label>
         <div class="settings-block">
@@ -290,7 +293,7 @@
         </svg>
         <span class="surface-rings" aria-hidden="true"></span>
         <svg class="bubble-brand-icon" viewBox="0 0 64 64" aria-hidden="true"><use href="#qp-bubble-mark"></use></svg>
-        <span class="bubble-text" id="bubbleText"></span>
+        <span class="bubble-text" id="bubbleText" aria-hidden="true"></span>
       </button>
     </main>
     <template id="planCardTemplate">
@@ -329,6 +332,7 @@
         </details>
       </li>
     </template>
+    <script src="tauri-bridge.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

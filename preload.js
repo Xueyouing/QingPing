@@ -3,7 +3,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("qingpingDesktop", {
   loadState: () => ipcRenderer.invoke("qingping:state:load"),
   saveState: (state) => ipcRenderer.invoke("qingping:state:save", state),
-  notify: (payload) => ipcRenderer.invoke("qingping:notify", payload),
   setAutoStart: (enabled) => ipcRenderer.invoke("qingping:auto-start:set", enabled),
   getAutoStart: () => ipcRenderer.invoke("qingping:auto-start:get"),
   setPanelPinned: (enabled) => ipcRenderer.invoke("qingping:window:pin:set", enabled),
