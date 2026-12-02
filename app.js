@@ -1198,11 +1198,36 @@ function openPanelFromHash() {
 function addTask(event) {
   event.preventDefault();
   const raw = els.taskInput.value.trim();
-  if (!raw) return;
+  const custom = selectedTaskTag === "__custom";
+  const tag = custom ? els.customTagInput.value.trim() : selectedTaskTag;
+  if (custom && (!tag || tag === "__custom")) {
+    showNotice(tag ? "请换一个标签名称。" : "请输入自定义标签名称。");
+    els.customTagInput.focus();
+    return;
+  }
+  if (!raw && !custom) {
+    showNotice("请输入任务概述。");
+    els.taskInput.focus();
+    return;
+  }
+  if (custom) {
+    const alreadyKnown = state.settings.tags.includes(tag);
+    addKnownTag(tag);
+    selectedTaskTag = tag;
+    if (!raw) {
+      els.customTagInput.value = "";
+      saveState();
+      renderTagSelects();
+      renderTasks();
+      showNotice(alreadyKnown ? "已选择现有标签。" : "标签已保存，可以继续添加任务。");
+      els.taskInput.focus();
+      return;
+    }
+  }
   const match = raw.match(/^(.*?)(?:\s+(\d{1,3})m)?$/i);
   const title = (match?.[1] || raw).trim();
   const minutes = clamp(Number(match?.[2] || DEFAULT_FOCUS_MINUTES), 1, 240);
-  const task = makeTask(title || "未命名任务", minutes, getSelectedTag());
+  const task = makeTask(title || "未命名任务", minutes, tag);
   state.tasks.push(task);
   if (!state.timer.taskId) selectTask(task.id);
   els.taskInput.value = "";
@@ -1210,13 +1235,6 @@ function addTask(event) {
   selectFallbackTask();
   saveState();
   render();
-}
-
-function getSelectedTag() {
-  if (selectedTaskTag !== "__custom") return selectedTaskTag;
-  const tag = els.customTagInput.value.trim() || "自定义";
-  addKnownTag(tag);
-  return tag;
 }
 
 function selectFallbackTask(day = todayKey()) {
@@ -2462,7 +2480,6 @@ function addKnownTag(tag) {
   if (!clean || clean === "__custom" || state.settings.tags.includes(clean)) return;
   state.settings.removedDefaultTags = state.settings.removedDefaultTags.filter((removed) => removed !== clean);
   state.settings.tags.unshift(clean);
-  state.settings.tags = state.settings.tags.slice(0, 12);
 }
 
 function fillTagOptions(select, selected = "") {
