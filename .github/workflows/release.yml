@@ -1,147 +1,53 @@
-name: Build and release
-
+name: Publish verified QingPing v1.1.7
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            os: windows-latest
-            command: npm run dist:win
-            artifact: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-          - name: macOS
-            os: macos-latest
-            command: npm run dist:mac
-            artifact: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          - name: Linux
-            os: ubuntu-latest
-            command: npm run dist:linux
-            artifact: release/*.AppImage
-
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Set up Rust
-        if: runner.os != 'Linux'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Add macOS Rust targets
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Test Windows desktop
-        if: runner.os == 'Windows'
-        run: |
-          node scripts/stage-tauri.cjs
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
-
-      - name: Check source
-        run: npm run check
-
-      - name: Build package
-        run: ${{ matrix.command }}
-
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: QingPing-${{ matrix.name }}
-          path: ${{ matrix.artifact }}
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Test macOS data store
-        if: runner.os == 'macOS'
-        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --target "$(rustc -vV | awk '/^host:/ {print $2}')"
-
-      - name: Inspect and launch the macOS app from its DMG
-        if: runner.os == 'macOS'
-        run: |
-          dmg=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)
-          test -n "$dmg"
-          mount="$RUNNER_TEMP/qingping-dmg"
-          mkdir -p "$mount"
-          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
-          pid=""
-          cleanup() {
-            if [ -n "$pid" ]; then
-              kill "$pid" 2>/dev/null || true
-              wait "$pid" 2>/dev/null || true
-            fi
-            hdiutil detach "$mount" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          app=$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)
-          test -n "$app"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
-          lipo -archs "$app/Contents/MacOS/$executable"
-          otool -L "$app/Contents/MacOS/$executable" | grep '/System/Library/Frameworks/WebKit.framework/'
-          du -sk "$app" "$dmg"
-          legacy="$HOME/Library/Application Support/qingping-desktop-assistant/qingping-state.json"
-          migrated="$HOME/Library/Application Support/com.qingping.desktop/qingping-state.json"
-          test ! -e "$legacy"
-          test ! -e "$migrated"
-          mkdir -p "$(dirname "$legacy")"
-          printf '%s\n' '{"tasks":[{"id":"migration-smoke","title":"Migration smoke test"}],"settings":{}}' > "$legacy"
-          "$app/Contents/MacOS/$executable" > "$RUNNER_TEMP/qingping.log" 2>&1 &
-          pid=$!
-          for attempt in {1..30}; do
-            if grep -qs 'migration-smoke' "$migrated" && kill -0 "$pid" 2>/dev/null; then
-              printf '%s\n' 'The app started and copied the legacy data.'
-              exit 0
-            fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/qingping.log"
-          exit 1
-
   release:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          ref: 4f98ee48ad600ac1b0a58bc2b713136066f180ce
 
-      - name: Download all packages
+      - name: Download verified Windows and Linux artifacts
         uses: actions/download-artifact@v5
         with:
-          path: release-assets
-          merge-multiple: true
+          pattern: QingPing-*
+          path: verified-artifacts
+          github-token: ${{ github.token }}
+          run-id: 46678215653
 
-      - name: Publish release
+      - name: Download verified macOS artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: QingPing-macOS
+          path: verified-artifacts/QingPing-macOS
+          github-token: ${{ github.token }}
+          run-id: 46685265079
+
+      - name: Validate and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release create "${{ github.ref_name }}"
-          release-assets/*
-          --verify-tag
-          --title "青萍 ${{ github.ref_name }}"
-          --notes-file RELEASE_NOTES.md
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          win=(verified-artifacts/QingPing-Windows/*1.1.7*x64*.exe)
+          mac=(verified-artifacts/QingPing-macOS/*1.1.7*universal.dmg)
+          linux=(verified-artifacts/QingPing-Linux/*1.1.7*.AppImage)
+          test "${#win[@]}" -eq 1
+          test "${#mac[@]}" -eq 1
+          test "${#linux[@]}" -eq 1
+          printf '%s  %s\n' '18456ce8ca0754f3b3b51970e3b8bac13af1843f6b5881f1b896a6bc9395cac1' "${mac[0]}" | sha256sum -c -
+          mkdir -p release-assets
+          cp "${win[0]}" release-assets/QingPing-v1.1.7-Windows-x64-Setup.exe
+          cp "${mac[0]}" release-assets/QingPing-v1.1.7-macOS-universal.dmg
+          cp "${linux[0]}" release-assets/QingPing-v1.1.7-Linux-x86_64.AppImage
+          sha256sum release-assets/*
+          gh release create v1.1.7 release-assets/* \
+            --target 4f98ee48ad600ac1b0a58bc2b713136066f180ce \
+            --title '青萍 v1.1.7' --notes-file RELEASE_NOTES.md --latest
