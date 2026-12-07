@@ -64,8 +64,35 @@
           </form>
           <div class="section-title"><span>今天要做</span><small id="taskTotal">0m</small></div>
           <ul class="task-list" id="taskList"></ul>
-          <div class="section-title completed-title"><span>今日完成</span><small id="completedTodayMeta">0项</small></div>
+          <div class="section-title completed-title">
+            <div class="completed-title-label">
+              <span>今日完成</span>
+              <button class="history-nav-button" id="openHistory" type="button" aria-controls="historyView">
+                查看历史
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+              </button>
+            </div>
+            <small id="completedTodayMeta">0项</small>
+          </div>
           <ul class="task-list completed-list" id="completedTodayList"></ul>
+        </section>
+
+        <section class="view" id="historyView" aria-labelledby="historyHeading">
+          <header class="history-header">
+            <button class="history-nav-button" id="backToToday" type="button" aria-controls="todayView">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 6-6 6 6 6m-6-6h13"/></svg>
+              返回今日
+            </button>
+            <h3 id="historyHeading">历史日程</h3>
+          </header>
+          <div class="history-scroll" id="historyScroll" tabindex="0" aria-label="日程时间轴">
+            <ol class="history-timeline" id="historyTimeline"></ol>
+            <div class="history-empty" id="historyEmpty" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4m8-4v4M4 10h16m-11 5h6"/></svg>
+              <strong>暂无历史日程</strong>
+              <p>今天完成的任务和回顾，会在明天出现在这里。</p>
+            </div>
+          </div>
         </section>
 
         <section class="view" id="focusView" aria-label="任务计时">

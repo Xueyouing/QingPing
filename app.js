@@ -85,6 +85,11 @@ const els = {
   taskList: $("#taskList"),
   completedTodayList: $("#completedTodayList"),
   completedTodayMeta: $("#completedTodayMeta"),
+  openHistory: $("#openHistory"),
+  backToToday: $("#backToToday"),
+  historyScroll: $("#historyScroll"),
+  historyTimeline: $("#historyTimeline"),
+  historyEmpty: $("#historyEmpty"),
   summaryOpen: $("#summaryOpen"),
   summaryFocus: $("#summaryFocus"),
   summaryDone: $("#summaryDone"),
@@ -184,6 +189,7 @@ let pendingResizePoint = null;
 let planScreen = "list";
 let activePlanId = "";
 let selectedTaskTag = "";
+let historyOpen = false;
 let currentDayKey = todayKey();
 let dayRolloverTimer = 0;
 let restTimerId = 0;
@@ -255,6 +261,8 @@ function bindEvents() {
     els.customTagInput.focus();
   });
   els.viewTabs.forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
+  els.openHistory.addEventListener("click", () => setHistoryOpen(true));
+  els.backToToday.addEventListener("click", () => setHistoryOpen(false));
   els.modeButtons.forEach((button) => button.addEventListener("click", () => setTimerMode(button.dataset.mode)));
   els.timerText.addEventListener("click", startTimerEdit);
   els.timerEdit.addEventListener("keydown", onTimerEditKeydown);
@@ -355,7 +363,9 @@ function bindEvents() {
     zone.addEventListener("pointercancel", onResizePointerUp);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !els.reviewOverlay.hidden) closeReviewOverlay();
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (!els.reviewOverlay.hidden) closeReviewOverlay();
+    else if (historyOpen && els.settingsPanel.hidden && currentWindowMode === "panel") setHistoryOpen(false);
   });
   document.addEventListener("pointerdown", primeAudioContext, { once: true, capture: true });
   desktopBridge?.onWindowModePrepare?.(prepareWindowMode);
@@ -587,6 +597,87 @@ function renderTasks() {
     item.querySelector(".history-meta").textContent = formatCompletedMeta(task, today);
     els.completedTodayList.appendChild(item);
   });
+}
+
+function renderHistoryTimeline() {
+  const today = todayKey();
+  const taskDays = new Map();
+  for (const task of state.history) {
+    const day = getLocalDayKey(task.completedAt);
+    if (day >= today) continue;
+    if (!taskDays.has(day)) taskDays.set(day, []);
+    taskDays.get(day).push(task);
+  }
+
+  const reflections = new Map(Object.entries(state.reflections).filter(([day, reflection]) =>
+    day < today && getLocalDayKey(`${day}T00:00:00`) === day &&
+    (reflection.title || reflection.content || reflection.moodScore)
+  ));
+  const days = [...new Set([...taskDays.keys(), ...reflections.keys()])].sort().reverse();
+  const openReflections = new Set([...els.historyTimeline.querySelectorAll("details[open]")].map((details) => details.dataset.day));
+  els.historyTimeline.replaceChildren(...days.map((day) => buildHistoryDay(
+    day, taskDays.get(day) || [], reflections.get(day), openReflections.has(day), today.slice(0, 4)
+  )));
+  els.historyEmpty.hidden = days.length > 0;
+}
+
+function buildHistoryDay(day, tasks, reflection, reflectionOpen, currentYear) {
+  const [year, month, date] = day.split("-");
+  const item = document.createElement("li");
+  item.className = "history-day";
+  item.innerHTML = `<div class="history-date" aria-hidden="true"><strong></strong><span></span></div>
+    <article class="history-card">
+      <header class="history-card-head"><h4><time></time></h4><small></small></header>
+      <ul class="history-task-list"></ul>
+    </article>`;
+  item.querySelector(".history-date strong").textContent = date;
+  item.querySelector(".history-date span").textContent = new Date(`${day}T00:00:00`).toLocaleDateString("zh-CN", { weekday: "short" });
+  const dateLabel = item.querySelector("time");
+  dateLabel.dateTime = day;
+  dateLabel.textContent = `${year === currentYear ? "" : `${year} 年 `}${Number(month)} 月 ${Number(date)} 日`;
+
+  const list = item.querySelector(".history-task-list");
+  let totalSeconds = 0;
+  tasks.sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt));
+  for (const task of tasks) {
+    const seconds = getTaskDaySeconds(task, day);
+    totalSeconds += seconds;
+    const row = document.createElement("li");
+    row.className = "history-task";
+    row.innerHTML = `<div class="history-task-name"><strong></strong><span class="history-tag"></span></div><small class="history-task-meta"></small>`;
+    row.querySelector("strong").textContent = task.title;
+    row.querySelector(".history-tag").textContent = task.tag || "未分类";
+    row.querySelector(".history-task-meta").textContent = `${formatDateTime(task.completedAt)} 完成${seconds ? ` · 专注 ${formatFocus(seconds)}` : ""}`;
+    list.appendChild(row);
+  }
+  list.hidden = !tasks.length;
+  item.querySelector(".history-card-head small").textContent = tasks.length
+    ? `完成 ${tasks.length} 项${totalSeconds ? ` · 专注 ${formatFocus(totalSeconds)}` : ""}`
+    : "每日回顾";
+
+  if (reflection) {
+    const notes = document.createElement("details");
+    notes.className = "history-reflection";
+    notes.dataset.day = day;
+    notes.open = reflectionOpen;
+    notes.innerHTML = `<summary></summary><p class="history-mood"></p><p class="history-reflection-text"></p>`;
+    notes.querySelector("summary").textContent = reflection.title || "查看当天回顾";
+    const mood = MOOD_LABELS[reflection.moodScore - 1];
+    const moodLabel = notes.querySelector(".history-mood");
+    moodLabel.hidden = !mood;
+    moodLabel.textContent = mood ? `心情 · ${mood}` : "";
+    const content = notes.querySelector(".history-reflection-text");
+    content.textContent = reflection.content;
+    content.hidden = !reflection.content;
+    if (mood || reflection.content) item.querySelector(".history-card").appendChild(notes);
+    else {
+      const title = document.createElement("p");
+      title.className = "history-reflection-title";
+      title.textContent = reflection.title;
+      item.querySelector(".history-card").appendChild(title);
+    }
+  }
+  return item;
 }
 
 function renderReflection() {
@@ -945,13 +1036,17 @@ function renderMilestones(plan) {
 }
 
 function renderView() {
-  if (state.settings.activeView !== "today") closeTagPicker();
+  const activeView = state.settings.activeView;
+  if (activeView !== "today") historyOpen = false;
+  const displayedView = historyOpen ? "history" : activeView;
+  if (displayedView !== "today") closeTagPicker();
+  if (historyOpen) renderHistoryTimeline();
   els.viewTabs.forEach((button) => {
-    const selected = button.dataset.view === state.settings.activeView;
+    const selected = button.dataset.view === activeView;
     button.classList.toggle("is-active", selected);
     button.setAttribute("aria-current", selected ? "page" : "false");
   });
-  els.views.forEach((view) => view.classList.toggle("is-active", view.id === `${state.settings.activeView}View`));
+  els.views.forEach((view) => view.classList.toggle("is-active", view.id === `${displayedView}View`));
 }
 
 function renderSettings() {
@@ -1170,9 +1265,17 @@ function releaseFocusGuard() {
 
 function switchView(view) {
   if (view === "knowledge") renderReflection();
+  historyOpen = false;
   state.settings.activeView = view;
   saveState();
   renderView();
+}
+
+function setHistoryOpen(open) {
+  historyOpen = open;
+  renderView();
+  if (open) els.historyScroll.scrollTop = 0;
+  (open ? els.backToToday : els.openHistory).focus({ preventScroll: true });
 }
 
 function openPanelFromHash() {
@@ -1189,6 +1292,7 @@ function openPanelFromHash() {
   }
   const view = normalizeViewName(raw);
   if (["today", "focus", "knowledge", "plan"].includes(view)) {
+    historyOpen = false;
     state.settings.activeView = view;
     setAppWindowMode("panel");
     renderView();
