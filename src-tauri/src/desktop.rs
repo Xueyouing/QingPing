@@ -13,8 +13,8 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             GetCursorPos, GetWindowLongW, GetWindowRect, SetWindowLongW, SetWindowPos, GWL_STYLE,
             STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, WM_NCDESTROY, WM_STYLECHANGING, WS_CAPTION, WS_MAXIMIZEBOX,
-            WS_MINIMIZEBOX, WS_SYSMENU,
+            SWP_NOZORDER, WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION,
+            WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
         },
     },
 };
@@ -27,18 +27,38 @@ const CAPTION_STYLES: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMI
 #[cfg(windows)]
 const BUBBLE_EDGE_MARGIN: f64 = 3.0;
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Panel,
     Bubble,
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 impl Mode {
     pub fn other(self) -> Self {
         match self {
             Self::Panel => Self::Bubble,
-            Self::Bubble => Self::Panel,
+            _ => Self::Panel,
+        }
+    }
+
+    fn is_docked(self) -> bool {
+        !matches!(self, Self::Panel | Self::Bubble)
+    }
+
+    #[cfg(windows)]
+    fn dock_outline(self, width: i32, height: i32) -> Option<(i32, i32, i32, i32)> {
+        // Centre the ellipse on the screen edge. Only its inner half is visible.
+        match self {
+            Self::Left => Some((-width, 0, width, height)),
+            Self::Right => Some((0, 0, 2 * width, height)),
+            Self::Top => Some((0, -height, width, height)),
+            Self::Bottom => Some((0, 0, width, 2 * height)),
+            _ => None,
         }
     }
 }
@@ -57,7 +77,10 @@ impl Bounds {
     }
 
     fn fit(self, monitor: &Monitor) -> Self {
-        let area = work_area(monitor);
+        self.fit_area(work_area(monitor))
+    }
+
+    fn fit_area(self, area: Bounds) -> Self {
         let width = self.width.min(area.width);
         let height = self.height.min(area.height);
         Self {
@@ -66,6 +89,51 @@ impl Bounds {
             width,
             height,
         }
+    }
+
+    fn nearest_edge(self, area: Bounds, scale: f64) -> Option<Mode> {
+        [
+            (self.x - area.x, Mode::Left),
+            (area.x + area.width - self.x - self.width, Mode::Right),
+            (self.y - area.y, Mode::Top),
+            (area.y + area.height - self.y - self.height, Mode::Bottom),
+        ]
+        .into_iter()
+        .min_by_key(|(distance, _)| *distance)
+        .filter(|(distance, _)| *distance <= px(8, scale))
+        .map(|(_, side)| side)
+    }
+
+    fn docked(self, side: Mode, area: Bounds, scale: f64) -> Self {
+        let thickness = px(14, scale);
+        let length = px(80, scale);
+        let center = self.centered();
+        let mut strip = Self {
+            x: center.x - length / 2,
+            y: center.y - length / 2,
+            width: length,
+            height: length,
+        };
+        match side {
+            Mode::Left | Mode::Right => {
+                strip.width = thickness;
+                strip.x = if side == Mode::Left {
+                    area.x
+                } else {
+                    area.x + area.width - thickness
+                };
+            }
+            Mode::Top | Mode::Bottom => {
+                strip.height = thickness;
+                strip.y = if side == Mode::Top {
+                    area.y
+                } else {
+                    area.y + area.height - thickness
+                };
+            }
+            _ => unreachable!(),
+        }
+        strip.fit_area(area)
     }
 
     fn contains(self, point: PhysicalPosition<i32>) -> bool {
@@ -101,6 +169,7 @@ pub enum Phase {
     BeginResize,
     Update,
     End,
+    Drop,
 }
 
 struct WindowState {
@@ -178,6 +247,16 @@ unsafe extern "system" fn client_frame_proc(
     id: usize,
     _data: usize,
 ) -> LRESULT {
+    // DefWindowProc can redraw the caption on activation without sending
+    // WM_NCPAINT. Forward activation to Tao for focus tracking, but ask
+    // Windows to skip the non-client repaint (WM_NCACTIVATE lParam = -1).
+    if message == WM_NCACTIVATE {
+        return DefSubclassProc(raw, message, wparam, -1);
+    }
+    // The frameless WebView owns every pixel, including during a region change.
+    if message == WM_NCPAINT {
+        return 0;
+    }
     if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE && lparam != 0 {
         // Tao reapplies the caption flags when visibility, resizing, or pinning changes.
         (*(lparam as *mut STYLESTRUCT)).styleNew &= !CAPTION_STYLES;
@@ -344,6 +423,84 @@ fn px(length: i32, scale: f64) -> i32 {
     (f64::from(length) * scale).round() as i32
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn dock_outline_follows_work_area_edge() {
+        assert_eq!(Mode::Left.dock_outline(20, 112), Some((-20, 0, 20, 112)));
+        assert_eq!(Mode::Right.dock_outline(20, 112), Some((0, 0, 40, 112)));
+        assert_eq!(Mode::Top.dock_outline(112, 20), Some((0, -20, 112, 20)));
+        assert_eq!(Mode::Bottom.dock_outline(112, 20), Some((0, 0, 112, 40)));
+        assert_eq!(Mode::Panel.dock_outline(728, 1008), None);
+        assert_eq!(Mode::Bubble.dock_outline(118, 118), None);
+    }
+
+    #[test]
+    fn dock_on_scaled_secondary_screen() {
+        let area = Bounds {
+            x: -1920,
+            y: 40,
+            width: 1920,
+            height: 1000,
+        };
+        let bubble = Bounds {
+            x: -800,
+            y: 350,
+            width: 126,
+            height: 126,
+        };
+        assert_eq!(bubble.nearest_edge(area, 1.5), None);
+        assert_eq!(Bounds { x: -1907, ..bubble }.nearest_edge(area, 1.5), None);
+        for (position, side, expected) in [
+            (
+                Bounds { x: -1908, ..bubble },
+                Mode::Left,
+                (-1920, 353, 21, 120),
+            ),
+            (
+                Bounds { x: -110, ..bubble },
+                Mode::Right,
+                (-21, 353, 21, 120),
+            ),
+            (Bounds { y: 40, ..bubble }, Mode::Top, (-797, 40, 120, 21)),
+            (
+                Bounds { y: 916, ..bubble },
+                Mode::Bottom,
+                (-797, 1019, 120, 21),
+            ),
+        ] {
+            assert_eq!(position.nearest_edge(area, 1.5), Some(side));
+            let strip = position.docked(side, area, 1.5);
+            assert_eq!((strip.x, strip.y, strip.width, strip.height), expected);
+        }
+    }
+
+    #[test]
+    fn corner_keeps_whole_handle_visible() {
+        let area = Bounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let bubble = Bounds {
+            x: -29,
+            y: -30,
+            width: 64,
+            height: 64,
+        };
+        assert_eq!(bubble.nearest_edge(area, 1.0), Some(Mode::Top));
+        let strip = bubble.docked(Mode::Top, area, 1.0);
+        assert_eq!(
+            (strip.x, strip.y, strip.width, strip.height),
+            (0, 0, 80, 14)
+        );
+    }
+}
+
 pub fn initialize_viewport(window: &WebviewWindow, webview_scale: f64) -> Result<(), String> {
     let scale_ratio = set_viewport_scale(window.clone(), webview_scale)?;
     if current_mode(window) == Mode::Panel {
@@ -410,13 +567,17 @@ pub fn refresh_shape(window: &WebviewWindow) -> Result<(), String> {
         let state = desktop.0.lock().map_err(message)?;
         (state.mode, state.webview_scale_ratio)
     };
-    let region = if mode == Mode::Bubble {
+    let outline = if mode == Mode::Bubble {
         let scale = window.scale_factor().map_err(message)? * ratio;
         // Round inward so the transparent margin cannot show copied pixels from the panel.
         let inset =
             ((BUBBLE_EDGE_MARGIN * scale).ceil() as i32).min((size.width.min(size.height) - 1) / 2);
-        let region =
-            unsafe { CreateEllipticRgn(inset, inset, size.width - inset, size.height - inset) };
+        Some((inset, inset, size.width - inset, size.height - inset))
+    } else {
+        mode.dock_outline(size.width, size.height)
+    };
+    let region = if let Some((left, top, right, bottom)) = outline {
+        let region = unsafe { CreateEllipticRgn(left, top, right, bottom) };
         if region.is_null() {
             return Err(os_error());
         }
@@ -459,21 +620,21 @@ pub fn change_mode(
     let current = bounds(window)?;
     let current_scale = geometry_scale(window.scale_factor().map_err(message)?);
     let desktop = window.state::<Desktop>();
-    let (same_mode, saved_panel, pinned, bubble_size, scale_ratio) = {
+    let (previous, saved_panel, pinned, bubble_size, scale_ratio) = {
         let mut state = desktop.0.lock().map_err(message)?;
         let same_mode = state.mode == mode;
         if !same_mode && state.mode == Mode::Panel {
             state.panel = Some((current, current_scale * state.webview_scale_ratio));
         }
         (
-            same_mode,
+            state.mode,
             state.panel,
             state.pinned,
             state.bubble_size,
             state.webview_scale_ratio,
         )
     };
-    if same_mode && anchor.is_none() {
+    if previous == mode && anchor.is_none() {
         window.show().map_err(message)?;
         return Ok(mode);
     }
@@ -483,9 +644,25 @@ pub fn change_mode(
     let target = match mode {
         Mode::Bubble => {
             let size = px(bubble_size, scale);
-            let (x, y) = anchor.map_or((current.x + current.width - size, current.y), |point| {
+            let (x, y) = if let Some(point) = anchor {
                 (point.x - size / 2, point.y - size - px(10, scale))
-            });
+            } else if previous.is_docked() {
+                let center = current.centered();
+                let inset = px(12, scale);
+                let x = match previous {
+                    Mode::Left => current.x + inset,
+                    Mode::Right => current.x + current.width - size - inset,
+                    _ => center.x - size / 2,
+                };
+                let y = match previous {
+                    Mode::Top => current.y + inset,
+                    Mode::Bottom => current.y + current.height - size - inset,
+                    _ => center.y - size / 2,
+                };
+                (x, y)
+            } else {
+                (current.x + current.width - size, current.y)
+            };
             Bounds {
                 x,
                 y,
@@ -516,9 +693,16 @@ pub fn change_mode(
             }
             target
         }
+        side => current.docked(side, work_area(&monitor), scale),
     }
     .fit(&monitor);
 
+    // Clear the native title before the first small-window paint. Restore it
+    // only once the full panel bounds and region have been reinstated.
+    #[cfg(windows)]
+    if mode != Mode::Panel {
+        window.set_title("").map_err(message)?;
+    }
     window.emit("window-mode-prepare", mode).map_err(message)?;
     window
         .set_min_size(None::<LogicalSize<f64>>)
@@ -534,9 +718,13 @@ pub fn change_mode(
         set_panel_minimum(window, &monitor, scale_ratio)?;
     }
     window
-        .set_always_on_top(mode == Mode::Bubble || pinned)
+        .set_always_on_top(mode != Mode::Panel || pinned)
         .map_err(message)?;
     refresh_shape(window)?;
+    #[cfg(windows)]
+    if mode == Mode::Panel {
+        window.set_title("青萍").map_err(message)?;
+    }
     window.emit("window-mode-commit", mode).map_err(message)?;
     window.show().map_err(message)?;
     Ok(mode)
@@ -555,7 +743,7 @@ pub fn set_window_mode(window: WebviewWindow, mode: Mode) -> Result<Mode, String
 #[tauri::command]
 pub fn set_panel_pinned(window: WebviewWindow, enabled: bool) -> Result<bool, String> {
     window
-        .set_always_on_top(current_mode(&window) == Mode::Bubble || enabled)
+        .set_always_on_top(current_mode(&window) != Mode::Panel || enabled)
         .map_err(message)?;
     window.state::<Desktop>().0.lock().map_err(message)?.pinned = enabled;
     Ok(enabled)
@@ -610,11 +798,11 @@ pub fn pointer_gesture(
             };
             desktop.0.lock().map_err(message)?.gesture = Some(gesture);
         }
-        Phase::Update | Phase::End => {
+        Phase::Update | Phase::End | Phase::Drop => {
             let (gesture, bubble_size, scale_ratio) = {
                 let mut state = desktop.0.lock().map_err(message)?;
                 let gesture = state.gesture;
-                if matches!(phase, Phase::End) {
+                if matches!(phase, Phase::End | Phase::Drop) {
                     state.gesture = None;
                 }
                 (gesture, state.bubble_size, state.webview_scale_ratio)
@@ -625,9 +813,19 @@ pub fn pointer_gesture(
             let position = cursor(&window)?;
             let dx = position.x - gesture.start.x;
             let dy = position.y - gesture.start.y;
-            if matches!(phase, Phase::End) {
+            if matches!(phase, Phase::End | Phase::Drop) {
                 let current = bounds(&window)?;
-                let monitor = monitor_at(&window, current.centered())?;
+                let monitor = monitor_at(&window, position)?;
+                if matches!(phase, Phase::Drop)
+                    && gesture.edge.is_none()
+                    && current_mode(&window) == Mode::Bubble
+                {
+                    let scale = geometry_scale(monitor.scale_factor()) * scale_ratio;
+                    if let Some(side) = current.nearest_edge(work_area(&monitor), scale) {
+                        change_mode(&window, side, Some(position))?;
+                        return Ok(());
+                    }
+                }
                 if gesture.edge.is_none() && set_bounds(&window, current.fit(&monitor))? {
                     refresh_shape(&window)?;
                 }

@@ -313,6 +313,35 @@
         </div>
       </div>
 
+      <button class="edge-handle" id="edgeHandle" type="button" aria-label="还原青萍气泡">
+        <svg viewBox="0 -34 14 68" aria-hidden="true">
+          <defs>
+            <linearGradient id="edgeFade" x1="0" x2="0" y1="0" y2="1">
+              <stop stop-color="#236753" stop-opacity="0"/>
+              <stop offset=".5" stop-color="#236753"/>
+              <stop offset="1" stop-color="#236753" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="edgeJade" x1="0" x2="0" y1="0" y2="1">
+              <stop stop-color="#58b597" stop-opacity="0"/>
+              <stop offset=".21" stop-color="#58b597"/>
+              <stop offset=".47" stop-color="#b2dec7"/>
+              <stop offset=".64" stop-color="#58b597"/>
+              <stop offset="1" stop-color="#58b597" stop-opacity="0"/>
+            </linearGradient>
+            <radialGradient id="edgeMist">
+              <stop stop-color="#6cbaa4" stop-opacity=".21"/>
+              <stop offset="1" stop-color="#6cbaa4" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <g class="edge-bow">
+            <ellipse cx="3" cy="0" rx="9" ry="34" fill="url(#edgeMist)"/>
+            <path d="M-.6 -34 Q12 0 -.6 34Z" fill="url(#edgeFade)" opacity=".6"/>
+            <path d="M-.5 -34 C7.9 -13 7.9 13 -.5 34 C4.1 9 4.7 -11 -.5 -34" fill="url(#edgeJade)"/>
+            <path d="M-.6 -34 Q12.5 0 -.6 34 M.1 -25 Q5 -2 .1 26" stroke="url(#edgeJade)" stroke-width=".54"/>
+          </g>
+          <path class="edge-echo" d="M0 -32 Q14 0 0 32" stroke="url(#edgeJade)" stroke-width=".85"/>
+        </svg>
+      </button>
       <button class="bubble" id="bubble" type="button" aria-label="展开青萍">
         <svg class="bubble-ring" viewBox="0 0 64 64" aria-hidden="true">
           <circle class="bubble-ring__track" cx="32" cy="32" r="29"></circle>

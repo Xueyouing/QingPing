@@ -115,6 +115,7 @@ async function setWindowMode(mode) {
 
   const current = mainWindow.getBounds();
   const token = ++modeSwitchToken;
+  const previous = windowMode;
   windowMode = mode;
   mainWindow.setAlwaysOnTop(mode === "bubble" || panelPinned);
   mainWindow.webContents.send("qingping:window:mode:prepare", mode);
@@ -142,13 +143,18 @@ async function setWindowMode(mode) {
     return windowMode;
   }
 
-  if (current.width > bubbleSize || current.height > bubbleSize) panelBounds = current;
-  const next = keepBoundsVisible({
-    x: current.x + current.width - bubbleSize,
-    y: current.y,
+  if (previous === "panel") panelBounds = current;
+  const docked = previous !== "panel" && previous !== "bubble";
+  const next = fitBoundsToDisplay({
+    x: docked ? Math.round(current.x + (current.width - bubbleSize) / 2) : current.x + current.width - bubbleSize,
+    y: docked ? Math.round(current.y + (current.height - bubbleSize) / 2) : current.y,
     width: bubbleSize,
     height: bubbleSize
   });
+  if (previous === "left") next.x += 12;
+  if (previous === "right") next.x -= 12;
+  if (previous === "top") next.y += 12;
+  if (previous === "bottom") next.y -= 12;
   mainWindow.setMinimumSize(bubbleSize, bubbleSize);
   mainWindow.setResizable(false);
   mainWindow.setBounds(next, false);
@@ -161,7 +167,7 @@ async function setWindowMode(mode) {
 function applyWindowShape(mode) {
   if (!mainWindow || typeof mainWindow.setShape !== "function") return;
   try {
-    if (mode === "panel") {
+    if (mode !== "bubble") {
       mainWindow.setShape([]);
       return;
     }
@@ -236,11 +242,39 @@ function dragWindowTo(screenX, screenY) {
   }
 }
 
-function endWindowDrag() {
+function dockBubble(bounds) {
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const right = area.x + area.width;
+  const bottom = area.y + area.height;
+  const [side, distance] = [
+    ["left", bounds.x - area.x], ["right", right - bounds.x - bounds.width],
+    ["top", bounds.y - area.y], ["bottom", bottom - bounds.y - bounds.height]
+  ].sort((a, b) => a[1] - b[1])[0];
+  if (distance > 8) return false;
+  const vertical = side === "left" || side === "right";
+  const width = vertical ? 14 : 80;
+  const height = vertical ? 80 : 14;
+  const x = vertical ? (side === "left" ? area.x : right - width)
+    : clamp(Math.round(bounds.x + (bounds.width - width) / 2), area.x, right - width);
+  const y = !vertical ? (side === "top" ? area.y : bottom - height)
+    : clamp(Math.round(bounds.y + (bounds.height - height) / 2), area.y, bottom - height);
+  ++modeSwitchToken;
+  windowMode = side;
+  mainWindow.webContents.send("qingping:window:mode:prepare", side);
+  mainWindow.setMinimumSize(1, 1);
+  applyWindowShape(side);
+  mainWindow.setBounds({ x, y, width, height }, false);
+  mainWindow.webContents.send("qingping:window:mode:commit", side);
+  return true;
+}
+
+function endWindowDrag(drop) {
+  const canDock = drop && dragOffset && windowMode === "bubble";
   dragOffset = null;
   if (!isUsableWindow()) return;
   try {
     const current = mainWindow.getBounds();
+    if (canDock && dockBubble(current)) return;
     const visible = keepBoundsVisible(current);
     if (visible.x !== current.x || visible.y !== current.y) {
       mainWindow.setBounds(windowMode === "bubble" ? { ...visible, width: bubbleSize, height: bubbleSize } : visible, false);
@@ -451,7 +485,7 @@ ipcMain.handle("qingping:window:mode:set", (_event, mode) => setWindowMode(mode)
 ipcMain.handle("qingping:window:mode:get", () => windowMode);
 ipcMain.handle("qingping:window:pin:set", (_event, enabled) => {
   panelPinned = enabled === true;
-  if (isUsableWindow()) mainWindow.setAlwaysOnTop(windowMode === "bubble" || panelPinned);
+  if (isUsableWindow()) mainWindow.setAlwaysOnTop(windowMode !== "panel" || panelPinned);
   return panelPinned;
 });
 ipcMain.handle("qingping:window:move-by", (_event, deltaX, deltaY) => moveWindowBy(deltaX, deltaY));
@@ -461,7 +495,7 @@ ipcMain.handle("qingping:bubble-image:choose", () => chooseBubbleImage());
 
 ipcMain.on("qingping:window:drag:start", (_event, screenX, screenY) => beginWindowDrag(screenX, screenY));
 ipcMain.on("qingping:window:drag:move", (_event, screenX, screenY) => dragWindowTo(screenX, screenY));
-ipcMain.on("qingping:window:drag:end", () => endWindowDrag());
+ipcMain.on("qingping:window:drag:end", (_event, drop) => endWindowDrag(drop));
 ipcMain.on("qingping:window:resize:start", (_event, edge, screenX, screenY) => beginWindowResize(edge, screenX, screenY));
 ipcMain.on("qingping:window:resize:move", (_event, screenX, screenY) => resizeWindowTo(screenX, screenY));
 ipcMain.on("qingping:window:resize:end", () => endWindowResize());

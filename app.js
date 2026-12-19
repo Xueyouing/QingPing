@@ -322,6 +322,7 @@ function bindEvents() {
     }
   });
   els.collapseButton.addEventListener("click", () => setAppWindowMode("bubble"));
+  document.getElementById("edgeHandle").addEventListener("click", () => setAppWindowMode("bubble"));
   els.settingsButton.addEventListener("click", () => {
     els.settingsPanel.hidden = false;
   });
@@ -1205,12 +1206,17 @@ function renderSegmentQueue() {
 }
 
 function applyWindowMode(mode, switching = false) {
-  currentWindowMode = mode === "panel" ? "panel" : "bubble";
+  const docked = ["left", "right", "top", "bottom"].includes(mode);
+  currentWindowMode = docked || mode === "panel" ? mode : "bubble";
+  // A blank string can fall back to the WebView URL in a native caption.
+  document.title = currentWindowMode === "panel" ? "青萍" : "\u200b";
+  if (docked) document.body.dataset.dock = mode;
+  else delete document.body.dataset.dock;
   document.body.classList.toggle("is-switching", switching);
   document.body.classList.toggle("is-panel", currentWindowMode === "panel");
-  document.body.classList.toggle("is-bubble", currentWindowMode === "bubble");
+  document.body.classList.toggle("is-bubble", currentWindowMode !== "panel");
   els.panel.classList.toggle("is-open", currentWindowMode === "panel");
-  if (currentWindowMode === "bubble") {
+  if (currentWindowMode !== "panel") {
     closeTagPicker();
     els.settingsPanel.hidden = true;
     document.body.classList.remove("is-focus-guard");
@@ -1453,7 +1459,7 @@ function tickTimer() {
         state.timer.running = false;
         stopTimer();
         showRestToast();
-        void setAppWindowMode("bubble");
+        if (!document.body.dataset.dock) void setAppWindowMode("bubble");
       }
     }
   }
@@ -2200,7 +2206,11 @@ function onBubblePointerMove(event) {
   if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
   const point = readPointerScreenPoint(event);
   if (!point) return;
-  if (Math.hypot(point.x - bubblePointer.startX, point.y - bubblePointer.startY) > 4) bubbleMoved = true;
+  if (!bubbleMoved && Math.hypot(point.x - bubblePointer.startX, point.y - bubblePointer.startY) > 4) {
+    window.clearTimeout(bubbleClickTimer);
+    lastBubbleClick = 0;
+    bubbleMoved = true;
+  }
   if (!bubbleMoved || !desktopBridge?.dragWindowTo) return;
   pendingDragPoint = point;
   if (!dragFrame) {
@@ -2248,7 +2258,7 @@ function onBubblePointerUp(event) {
 function onBubblePointerCancel(event) {
   if (!bubblePointer || event.pointerId !== bubblePointer.id) return;
   if (els.bubble.hasPointerCapture(event.pointerId)) els.bubble.releasePointerCapture(event.pointerId);
-  finishBubbleDrag();
+  finishBubbleDrag(event.type === "pointerup" && bubbleMoved);
   bubblePointer = null;
 }
 
@@ -2293,13 +2303,13 @@ function applyRestToastOffset() {
   els.restToast.style.setProperty("--rest-toast-y", `${restToastOffset.y}px`);
 }
 
-function finishBubbleDrag() {
+function finishBubbleDrag(drop) {
   els.bubble.classList.remove("is-dragging");
   if (dragFrame) window.cancelAnimationFrame(dragFrame);
   dragFrame = 0;
   if (pendingDragPoint && desktopBridge?.dragWindowTo) desktopBridge.dragWindowTo(pendingDragPoint.x, pendingDragPoint.y);
   pendingDragPoint = null;
-  desktopBridge?.endWindowDrag?.();
+  desktopBridge?.endWindowDrag?.(drop);
 }
 
 function readPointerScreenPoint(event) {

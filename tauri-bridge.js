@@ -43,7 +43,7 @@
     setBubbleSize: (size) => invoke("set_bubble_size", { size }),
     beginWindowDrag: () => queueGesture("beginMove"),
     dragWindowTo: () => queueGesture("update"),
-    endWindowDrag: () => queueGesture("end"),
+    endWindowDrag: (drop) => queueGesture(drop ? "drop" : "end"),
     beginWindowResize: (edge) => queueGesture("beginResize", edge),
     resizeWindowTo: () => queueGesture("update"),
     endWindowResize: () => queueGesture("end"),

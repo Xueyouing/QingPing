@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld("qingpingDesktop", {
   moveWindowBy: (deltaX, deltaY) => ipcRenderer.invoke("qingping:window:move-by", deltaX, deltaY),
   beginWindowDrag: (screenX, screenY) => ipcRenderer.send("qingping:window:drag:start", screenX, screenY),
   dragWindowTo: (screenX, screenY) => ipcRenderer.send("qingping:window:drag:move", screenX, screenY),
-  endWindowDrag: () => ipcRenderer.send("qingping:window:drag:end"),
+  endWindowDrag: (drop) => ipcRenderer.send("qingping:window:drag:end", drop),
   beginWindowResize: (edge, screenX, screenY) => ipcRenderer.send("qingping:window:resize:start", edge, screenX, screenY),
   resizeWindowTo: (screenX, screenY) => ipcRenderer.send("qingping:window:resize:move", screenX, screenY),
   endWindowResize: () => ipcRenderer.send("qingping:window:resize:end"),
